@@ -8,6 +8,7 @@ import {
 	stackEnabled,
 	stackSkipReason
 } from './support/stack';
+import { withDevSetupToken } from './support/dev';
 
 /**
  * Combat and death, driven through the real client.
@@ -18,7 +19,9 @@ import {
  * point.
  *
  * The dev teleport only moves the character into the zone (the `playground` zone is hidden from the public API, so a
- * client cannot open it). Everything after that is the production path: the roster is spawned by walking onto the
+ * client cannot open it). It requires `admin.debug`, so the spec issues it with a separate setup identity
+ * ({@link withDevSetupToken}) instead of granting the gameplay account the tooling. Everything after that is the
+ * production path: the roster is spawned by walking onto the
  * location's map node, and the death lands on the zone's safe location.
  */
 test.describe.configure({ mode: 'serial' });
@@ -83,11 +86,15 @@ test.describe('combat and death', () => {
 		expect(created.status(), await created.text()).toBe(201);
 		const character = (await created.json()) as { id: string };
 
-		const teleported = await request.post(`${apiBase}/api/dev/teleport`, {
-			headers: { authorization: `Bearer ${token}` },
-			data: { characterId: character.id, zoneId: 'the-droveway', locationSlug: null }
+		// `/api/dev/**` requires `admin.debug`, so the move is issued by the spec's own setup identity; the
+		// character itself stays an ordinary player's, which is what the journeys below are about.
+		await withDevSetupToken(browser, async (devToken) => {
+			const teleported = await request.post(`${apiBase}/api/dev/teleport`, {
+				headers: { authorization: `Bearer ${devToken}` },
+				data: { characterId: character.id, zoneId: 'the-droveway', locationSlug: null }
+			});
+			expect(teleported.status(), await teleported.text()).toBe(200);
 		});
-		expect(teleported.status(), await teleported.text()).toBe(200);
 
 		await page.goto(`/play/${character.id}`);
 		// The map renders only once the hub has connected and pushed its first snapshot.
@@ -256,11 +263,13 @@ test.describe('combat and death', () => {
 		// Level the killer through the sanctioned dev preparation path so this spec does not depend on a level-1
 		// character outlasting a level 1–6 draw: at level 10 a blow lands for 10 and the fight is over in a few turns.
 		const killerId = killer.page.url().split('/').pop() ?? '';
-		const prepared = await request.post(`${apiBase}/api/dev/experience`, {
-			headers: { authorization: `Bearer ${await gameToken(killer.page)}` },
-			data: { characterId: killerId, amount: 4500, source: 'encounters shared-kill spec' }
+		await withDevSetupToken(browser, async (devToken) => {
+			const prepared = await request.post(`${apiBase}/api/dev/experience`, {
+				headers: { authorization: `Bearer ${devToken}` },
+				data: { characterId: killerId, amount: 4500, source: 'encounters shared-kill spec' }
+			});
+			expect(prepared.status(), await prepared.text()).toBe(200);
 		});
-		expect(prepared.status(), await prepared.text()).toBe(200);
 
 		await killer.page.getByRole('button', { name: 'Engage' }).first().click();
 		const killerCombat = killer.page.getByRole('heading', { name: /Combat/ });

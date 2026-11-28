@@ -790,6 +790,56 @@ public class AdminUserManagementEndpointTests(WebAppFactory factory)
             "a refused escalation is not an auditable change");
     }
 
+    [Fact]
+    public async Task GrantPermission_RefusesSelfGrantOfDebugAccess()
+    {
+        var (client, accountId) = await PermissionOnlyClientAsync("AdmUsr_SelfDebug", Permissions.ManageRoles);
+        using var ownedClient = client;
+
+        var response = await client.PostAsJsonAsync($"{AdminRoles}/{accountId}/permissions",
+            new GrantPermissionRequest(Permissions.DebugAccess));
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden,
+            "admin.debug administers any account's characters, so granting it to oneself widens authority");
+        (await PermissionsOfAsync("AdmUsr_SelfDebug")).Should().NotContain(Permissions.DebugAccess);
+        (await AuditEntriesAsync("grant_permission", accountId)).Should().BeEmpty(
+            "a refused escalation is not an auditable change");
+    }
+
+    [Fact]
+    public async Task GrantPermission_DebugAccess_ToAnotherAccount_IsPermittedAndAudited()
+    {
+        var accountId = await RegisterAsync("AdmUsr_GrantDebugTarget");
+        var (client, _) = await PermissionOnlyClientAsync("AdmUsr_GrantDebugActor", Permissions.ManageRoles);
+        using var actor = client;
+
+        var response = await actor.PostAsJsonAsync($"{AdminRoles}/{accountId}/permissions",
+            new GrantPermissionRequest(Permissions.DebugAccess));
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK,
+            "the self-grant guard is not a ban on granting admin.debug to someone else");
+        var body = await response.Content.ReadFromJsonAsync<AdminActionResponse>();
+        body!.Message.Should().Be($"Permission '{Permissions.DebugAccess}' granted.");
+        (await PermissionsOfAsync("AdmUsr_GrantDebugTarget")).Should().Contain(Permissions.DebugAccess);
+
+        var audit = await AuditEntriesAsync("grant_permission", accountId);
+        audit.Should().ContainSingle();
+        audit[0].Details.Should().Be(Permissions.DebugAccess);
+    }
+
+    /// <summary>
+    /// Pins the classification change behind the self-grant refusal: <c>admin.debug</c> is authority-widening,
+    /// so moving it back to <see cref="Permissions.NonEscalating"/> has to delete this assertion — it cannot
+    /// happen as a quiet reclassification.
+    /// </summary>
+    [Fact]
+    public void Permissions_DebugAccess_IsAuthorityWidening()
+    {
+        Permissions.AuthorityWidening.Should().Contain(Permissions.DebugAccess,
+            "activating it grants administration over other accounts' character state");
+        Permissions.NonEscalating.Should().NotContain(Permissions.DebugAccess);
+    }
+
     // ── Self-escalation guard policy ──────────────────────────────────────────
 
     /// <summary>

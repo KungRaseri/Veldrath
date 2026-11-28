@@ -13,14 +13,8 @@ import {
 	type PoolEntry
 } from './support/a1-journey';
 import { walkTo } from './support/map';
-import {
-	apiBase,
-	gameToken,
-	makeAccount,
-	register,
-	stackEnabled,
-	stackSkipReason
-} from './support/stack';
+import { withDevSetupToken } from './support/dev';
+import { apiBase, makeAccount, register, stackEnabled, stackSkipReason } from './support/stack';
 
 /**
  * A1 — The Drowning Pits play, from a content pack to a character's bag.
@@ -78,11 +72,12 @@ import {
  *  2. its level is raised through the server-side `GainExperienceHubCommand` a quest turn-in pays through, reached
  *     through the development-only experience endpoint (`POST /api/dev/experience`) — the game hub deliberately has
  *     no gain-experience method, because a client-callable one is a progression bypass — to the top of the zone's
- *     own authored band (`4–6`).
+ *     own authored band (`4–6`). The endpoint requires `admin.debug`, so the award is issued with a separate setup
+ *     account's token ({@link withDevSetupToken}); the character, and the session it walks with, stay ordinary.
  *
  * Nothing writes the database directly and no response is mocked: every fight and every reward after the preparation
- * is the production path. The endpoint is the same command the quest path dispatches and is unreachable outside
- * Development/Test, which is the environment this isolated stack runs.
+ * is the production path. The endpoint is the same command the quest path dispatches, it refuses any account without
+ * the grant, and it is unreachable outside Development/Test — the environment this isolated stack runs.
  *
  * ## The death is forced, and why
  *
@@ -352,16 +347,16 @@ async function readPooledArchetype(sql: Sql, slug: string): Promise<PooledArchet
  *
  * @param request Playwright's API request context.
  * @param characterId Character to prepare.
- * @param token The session's short-lived game token, minted by the web app.
+ * @param devToken The setup account's game token — it holds `admin.debug`, which this endpoint requires.
  * @returns Nothing; the caller re-reads the level from the database.
  */
 async function prepareJourneyCharacter(
 	request: APIRequestContext,
 	characterId: string,
-	token: string
+	devToken: string
 ): Promise<void> {
 	const response = await request.post(`${apiBase}/api/dev/experience`, {
-		headers: { authorization: `Bearer ${token}` },
+		headers: { authorization: `Bearer ${devToken}` },
 		data: { characterId, amount: PREPARED_EXPERIENCE, source: 'A1 journey preparation' }
 	});
 
@@ -732,6 +727,7 @@ test.describe('A1 — The Drowning Pits pools', () => {
 	test.setTimeout(600_000);
 
 	test('Crestfall Square → drowning-pits → the Flooded Workings → a pool kill pays the imported reward → the Pit Descent', async ({
+		browser,
 		page,
 		request
 	}) => {
@@ -751,8 +747,11 @@ test.describe('A1 — The Drowning Pits pools', () => {
 		);
 
 		// Raise the level through the server-side award a quest turn-in pays through, then reload the play route so
-		// the shell reads the prepared row from the server.
-		await prepareJourneyCharacter(request, characterId, await gameToken(page));
+		// the shell reads the prepared row from the server. The award requires admin.debug, so it goes through the
+		// spec's own setup identity; the journey keeps its ordinary player account.
+		await withDevSetupToken(browser, (token) =>
+			prepareJourneyCharacter(request, characterId, token)
+		);
 		await page.goto(`/play/${characterId}`);
 		await expect(page.locator('.map-node-cell button').first()).toBeVisible({ timeout: 30_000 });
 
