@@ -55,7 +55,13 @@ public static class Permissions
     /// <summary>Grant: list, search, and view all user accounts.</summary>
     public const string ManageUsers = "admin.users";
 
-    /// <summary>Grant: access diagnostic and debug endpoints.</summary>
+    /// <summary>
+    /// Grant: use the developer tooling under <c>/api/dev/**</c>, which reads every zone and location
+    /// (dev-only content included), moves any character and awards experience to any character. The
+    /// endpoints also refuse to serve outside the <c>Development</c> and <c>Test</c> environments, so the
+    /// environment is the outer gate and this grant is the inner one — holding it on a deployed server
+    /// still reaches nothing.
+    /// </summary>
     public const string DebugAccess = "admin.debug";
 
     /// <summary>Grant: send server-wide announcements to all connected clients.</summary>
@@ -78,7 +84,9 @@ public static class Permissions
     /// <remarks>
     /// This is a policy list, not a derivation from <see cref="All"/>: it names the authorities a role manager may
     /// not hand to themselves, and it is deliberately narrower than "anything that is not read-only". Widening it
-    /// is a product decision, not a code cleanup. <see cref="NonEscalating"/> classifies the remainder, and
+    /// is a product decision, not a code cleanup. <see cref="DebugAccess"/> belongs here because the tooling it
+    /// unlocks acts on other accounts' characters — it can move and level a character the grantee does not own.
+    /// <see cref="NonEscalating"/> classifies the remainder, and
     /// <c>AdminUserManagementEndpointTests.Permissions_EveryDeclaredPermission_IsClassifiedForSelfGranting</c>
     /// fails when <see cref="All"/> grows a permission that neither set names — so adding a permission forces the
     /// author to decide which side of this line it sits on. Compared case-insensitively, matching the endpoints.
@@ -90,6 +98,7 @@ public static class Permissions
             ManageUsers,
             BanPlayers,
             ViewPlayers,
+            DebugAccess,
         };
 
     /// <summary>
@@ -115,7 +124,6 @@ public static class Permissions
             ManageContent,
             ViewContent,
             ReviewSubmissions,
-            DebugAccess,
             SendAnnouncements,
         };
 }

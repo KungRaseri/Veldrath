@@ -8,21 +8,24 @@ using Veldrath.Contracts.Zones;
 using Veldrath.Server.Data;
 using Veldrath.Server.Data.Entities;
 using Veldrath.Server.Data.Repositories;
+using Veldrath.Server.Features.Auth;
 using Veldrath.Server.Features.LevelUp;
 
 namespace Veldrath.Server.Features.Dev;
 
 /// <summary>Minimal-API endpoint registrations for developer-only tooling.</summary>
 /// <remarks>
-/// All endpoints in this group require authentication and return <c>403 Forbidden</c>
-/// when the server is not running in the <c>Development</c> or <c>Test</c> environment,
-/// making them safe to deploy: they exist in production but are unreachable.
+/// This group has two independent gates. The named <c>admin.debug</c> permission
+/// (<see cref="Permissions.DebugAccess"/>) decides who may use the tooling, and each handler's
+/// environment check decides whether the tooling exists at all: outside <c>Development</c> and
+/// <c>Test</c> every route answers <c>403 Forbidden</c> whoever holds the grant.
 /// <para>
-/// The environment check is the whole gate. The group requires authentication but no permission,
-/// because the journey specs call these endpoints as ordinary player accounts; in
-/// <c>Production</c> every endpoint answers 403 regardless of the caller's roles, and an
-/// unauthenticated caller gets 401 before the handler runs. Do not add a permission without
-/// changing those specs — and do not relax the environment check.
+/// The permission is a policy generated from <see cref="Permissions.All"/> in
+/// <c>AuthSetup.AddAuthorizationPolicies</c>, so the group names the permission rather than a role:
+/// the seeded <see cref="Roles.Developer"/> and <see cref="Roles.Admin"/> roles carry it by default,
+/// and an explicitly granted per-account claim works the same way. Keep both gates — dropping the
+/// environment check would leave character-moving tooling reachable on a deployed server, and
+/// dropping the permission would let any signed-in player move and level any character.
 /// </para>
 /// </remarks>
 public static class DevEndpoints
@@ -32,7 +35,7 @@ public static class DevEndpoints
     {
         var group = app.MapGroup("/api/dev")
             .WithTags("dev")
-            .RequireAuthorization();
+            .RequireAuthorization(Permissions.DebugAccess);
 
         // Returns all zones, including dev-only sandbox zones hidden from the public API.
         group.MapGet("/zones", async (
