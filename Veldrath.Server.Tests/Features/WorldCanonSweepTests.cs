@@ -3,6 +3,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using RealmEngine.Data.Persistence;
+using RealmEngine.Data.Seeders;
+using RealmEngine.Shared.Models;
 using Veldrath.Server.Data;
 using Veldrath.Server.Data.Entities;
 using Veldrath.Server.Data.Seeders;
@@ -336,6 +338,114 @@ public class WorldCanonSweepTests
             location.DisplayName.Should().Be(displayName);
         }
     }
+
+    [Fact]
+    public async Task Seeded_map_dimension_matches_seeded_world_geography()
+    {
+        // The board dimension is a private mirror: MapGraphSeeder lives in RealmEngine.Data and cannot read
+        // ApplicationDbContext, so it carries its own Regions and Zones catalogue. This fact is what keeps the mirror
+        // honest against the rows the server seeds. The content context is deliberately unseeded: with no locations
+        // and no connection rows every catalogue board still emits, and the only RegionExit on a zone board is the
+        // unconditional door home, so no row can hide a membership drift — the marker-less dev sandbox included.
+        await using var probe = new CanonSweepProbe();
+        await using var app = probe.CreateApplicationContext();
+        await using var content = probe.CreateContentContext();
+
+        await MapGraphSeeder.SeedAsync(content);
+
+        var regions = await app.Regions.AsNoTracking().ToListAsync();
+        var zones = await app.Zones.AsNoTracking().ToListAsync();
+        var maps = await content.Maps.AsNoTracking().ToListAsync();
+        var nodes = await content.MapNodes.AsNoTracking().ToListAsync();
+
+        // Boards are compared as id -> (owner, name, description). Keying by the id the server row implies makes the
+        // failure name one entity, and a key-set comparison is complete in both directions: a board with no server
+        // row and a server row with no board both fail. A duplicate id is asserted first so two boards claiming one
+        // entity can never collapse into a dictionary lookup that silently keeps the last.
+        var regionBoards = maps
+            .Where(map => map.MapType == MapType.Region)
+            .Select(map => new BoardProjection(map.Id, map.OwnerId, map.Name, map.Description))
+            .ToList();
+
+        regionBoards.Select(board => board.Id)
+            .Should().OnlyHaveUniqueItems("a second board for one region id is drift, not a second region");
+        regionBoards.ToDictionary(
+                board => board.Id,
+                board => new BoardText(board.OwnerId, board.Name, board.Description),
+                StringComparer.Ordinal)
+            .Should().BeEquivalentTo(
+                regions.ToDictionary(
+                    region => $"region:{region.Id}",
+                    region => new BoardText(region.Id, region.Name, region.Description),
+                    StringComparer.Ordinal),
+                "every seeded region must own exactly one region board copying its id, name and description");
+
+        // One zone board per server zone, sandbox included: a zone is enterable whether or not it has a marker.
+        var zoneBoards = maps
+            .Where(map => map.MapType == MapType.Zone)
+            .Select(map => new BoardProjection(map.Id, map.OwnerId, map.Name, map.Description))
+            .ToList();
+
+        zoneBoards.Select(board => board.Id)
+            .Should().OnlyHaveUniqueItems("a second board for one zone id is drift, not a second zone");
+        zoneBoards.ToDictionary(
+                board => board.Id,
+                board => new BoardText(board.OwnerId, board.Name, board.Description),
+                StringComparer.Ordinal)
+            .Should().BeEquivalentTo(
+                zones.ToDictionary(
+                    zone => $"zone:{zone.Id}",
+                    zone => new BoardText(zone.Id, zone.Name, zone.Description),
+                    StringComparer.Ordinal),
+                "every seeded zone, including the dev-only sandbox, must own exactly one board copying its name and description");
+
+        // A zone marker is where the server row puts the zone: the board of its RegionId. A dev-only zone is marked
+        // nowhere, which is how `IsDevOnly` reaches the graph without an authored flag on the board.
+        var markers = nodes
+            .Where(node => node.NodeType == MapNodeType.Zone)
+            .Select(node => new ZoneMarkerProjection(node.RefId, node.MapId))
+            .ToList();
+
+        markers.Select(marker => marker.RefId)
+            .Should().NotContainNulls("a zone marker exists to name the zone it marks");
+        markers.Select(marker => marker.RefId)
+            .Should().OnlyHaveUniqueItems("a zone is marked on exactly one board");
+        markers.ToDictionary(marker => marker.RefId!, marker => marker.MapId, StringComparer.Ordinal)
+            .Should().BeEquivalentTo(
+                zones.Where(zone => !zone.IsDevOnly)
+                    .ToDictionary(zone => zone.Id, zone => $"region:{zone.RegionId}", StringComparer.Ordinal),
+                "a zone is marked on exactly the board of the region its server row names, and only when it is not dev-only");
+
+        // The door home is the second, independent reading of RegionId — and the only one a dev-only zone carries,
+        // because it has no marker. Every zone board has exactly one RegionExit, aimed at its row's region.
+        var zoneBoardIds = zoneBoards.Select(board => board.Id).ToHashSet(StringComparer.Ordinal);
+
+        var doors = nodes
+            .Where(node => node.NodeType == MapNodeType.RegionExit && zoneBoardIds.Contains(node.MapId))
+            .Select(node => new RegionDoorProjection(node.MapId, node.TargetMapId))
+            .ToList();
+
+        doors.Select(door => door.MapId)
+            .Should().OnlyHaveUniqueItems("a zone board carries exactly one door home, not a choice of homes");
+        doors.Select(door => door.TargetMapId)
+            .Should().NotContainNulls("a door home names the region map it targets");
+        doors.ToDictionary(door => door.MapId, door => door.TargetMapId!, StringComparer.Ordinal)
+            .Should().BeEquivalentTo(
+                zones.ToDictionary(zone => $"zone:{zone.Id}", zone => $"region:{zone.RegionId}", StringComparer.Ordinal),
+                "every seeded zone, the dev-only sandbox included, has exactly one door home to the region its server row names");
+    }
+
+    /// <summary>One region or zone board's identifying columns, before it is keyed by its id.</summary>
+    private sealed record BoardProjection(string Id, string OwnerId, string Name, string Description);
+
+    /// <summary>The columns a board copies from the row that owns it, compared under the board id key.</summary>
+    private sealed record BoardText(string OwnerId, string Name, string Description);
+
+    /// <summary>A zone marker on a region board: the zone it names and the board it sits on.</summary>
+    private sealed record ZoneMarkerProjection(string? RefId, string MapId);
+
+    /// <summary>A zone board's door home: the board and the region map it targets.</summary>
+    private sealed record RegionDoorProjection(string MapId, string? TargetMapId);
 
     [Fact]
     public async Task Sweep_restores_every_field_it_holds_canon_for()
