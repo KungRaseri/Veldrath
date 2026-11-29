@@ -24,9 +24,9 @@ namespace Veldrath.Server.Tests.Features;
 /// <see cref="EfCorePowerRepository"/> — no tradition mapping is applied.
 /// </para>
 /// <para>
-/// <c>QuestDto.QuestType</c> is always an empty string because
-/// <see cref="EfCoreQuestRepository"/> does not map that field; only
-/// <c>QuestDto.Title</c>, <c>DisplayName</c>, and <c>RarityWeight</c> are reliable.
+/// <c>QuestDto.QuestType</c> and <c>QuestDto.Difficulty</c> are always empty strings because
+/// <see cref="EfCoreQuestRepository"/> does not map them; <c>Title</c>, <c>DisplayName</c>,
+/// <c>RarityWeight</c> and <c>Description</c> (the first objective's authored text) are reliable.
 /// </para>
 /// </remarks>
 public sealed class ContentExtendedEndpointsFixture : IAsyncLifetime
@@ -255,6 +255,7 @@ public class ContentExtendedEndpointTests(ContentExtendedEndpointsFixture fixtur
         item.Title.Should().Be("Clear the Camp");       // DisplayName → Title
         item.DisplayName.Should().Be("Clear the Camp");
         item.RarityWeight.Should().Be(60);
+        item.Description.Should().BeEmpty("this quest authors no objectives, so there is no step text to project");
         // QuestType and Difficulty are not mapped by EfCoreQuestRepository — always empty.
     }
 
