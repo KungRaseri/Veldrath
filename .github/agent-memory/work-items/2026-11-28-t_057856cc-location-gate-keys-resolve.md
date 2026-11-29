@@ -3,6 +3,7 @@ kind: work-item
 date: 2026-11-28
 area: map
 card: t_057856cc
+pr: 354
 title: "Location gate keys resolve against the content they claim to name"
 ---
 
