@@ -673,8 +673,8 @@ for them, and the Avalonia `GameViewModel` it once mirrored is retired too.
   [`docs/content-packs.md`](../../docs/content-packs.md). **Do not make the seeder reconcile**: it would silently
   delete a row another authoring surface owns, which is the failure this decision exists to prevent.
 - **A map-graph edit is also a data migration, but its seeder cannot be made to reconcile at all.** `MapGraphSeeder`
-  is bootstrap-only — it returns as soon as `Maps` has a row (`MapGraphSeeder.cs:21-22`) — and the server migrates the
-  content database before seeding (`Program.cs:409`, `:416`), so a seeded database keeps its graph until a reviewed,
+  is bootstrap-only — it returns as soon as `Maps` has a row (`MapGraphSeeder.cs:73-74`) — and the server migrates the
+  content database before seeding (`Program.cs:456`, `:463`), so a seeded database keeps its graph until a reviewed,
   data-only `ContentDbContext` migration patches it. Maps and nodes are keyed by authored string ids; an edge is keyed
   by a generated `uuid` but identified by its natural slot `(MapId, FromNodeId, Direction)`, which is unique
   (`ContentModelConfiguration.cs:345`, `:352`) — the same authored graph seeded twice has the same slots and different
@@ -684,6 +684,13 @@ for them, and the Avalonia `GameViewModel` it once mirrored is retired too.
   compensating migration). A seed-time walk the new door displaces may be re-homed only when declared and verified —
   #270 moves Aldenmere's market walk East to North. Procedure, conflict rules and rollout proof:
   [`docs/content-packs.md`](../../docs/content-packs.md); executable gate: `scripts/verify-map-graph-upgrade.sh`.
+  **A graph the derivation changed wholesale is the same procedure with a wider diff.** #358 replaced the authored
+  graph with the one derived from `ZoneLocation` + `ZoneLocationConnection` + `Zone.RegionId`, and only 23 of the 335
+  authored edge slots survive equivalence, so `RedriveMapGraphFromZoneLocations` removes every node and edge no
+  content row justifies (the `:entry` arrival nodes included), inserts the derived rows, and converges door targets
+  and entry flags — never text, layout, uuid or label of a row that is already equivalent. The gate proves the
+  upgraded seed-owned graph digests identically to a fresh seed (node ids + topology, edge slots + topology, entry
+  nodes) and that the pre-#270 seed reaches it through both migrations in order.
 
 ### Placed actor instances (A2, 2026-11-20)
 
