@@ -23,7 +23,11 @@ public static class QuestsSeeder
             // Tutorial quest. Auto-accepted on first login by PrepareTutorialHubCommand, which reads the slug from
             // Tutorial:TutorialQuestSlug; the character is placed at the camp and this quest is the walk into town.
             // No combat objective on purpose: the tutorial ends before the player has a weapon, so the one step is a
-            // visit — `visit:crestfall-square` is advanced by NavigateToLocation, which needs no equipment at all.
+            // conversation. It is a `talk` objective because that is the step the shipped client can actually finish:
+            // `TalkToNpc` advances `talk:<archetype slug>` (GameHub, called from the conversation panel), while a
+            // `visit` objective is advanced only by `NavigateToLocation` — an RPC the web client never calls, because
+            // zone locations move through the map graph. `wayfarer-elder` is the person placed in the square, so the
+            // step and the place agree.
             new Quest
             {
                 Slug         = "first-steps",
@@ -53,10 +57,10 @@ public static class QuestsSeeder
                     [
                         new QuestObjective
                         {
-                            Type        = "visit",
-                            Target      = "crestfall-square",
+                            Type        = "talk",
+                            Target      = "wayfarer-elder",
                             Quantity    = 1,
-                            Description = "Follow the road down from the camp and stand in the Crestfall square.",
+                            Description = "Follow the road down into the square and speak with the old wayfarer waiting there.",
                         },
                     ],
                 },

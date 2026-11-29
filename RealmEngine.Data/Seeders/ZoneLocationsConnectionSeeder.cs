@@ -19,34 +19,46 @@ public static class ZoneLocationsConnectionSeeder
 
     private static async Task SeedCrestfallConnectionsAsync(ContentDbContext db)
     {
-        var crestfallLocationSlugs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "first-light-camp",
-            "crestfall-square",
-            "aurelian-market",
-            "hearthbound-inn",
-            "low-quarter",
-        };
+        // Idempotency is per row, not per batch. The server runs this seeder on every start against a persistent
+        // content database, and the location and quest seeders merge by slug — so a database seeded before a
+        // connection row existed has to gain it on the next run. A whole-batch guard ("skip if any Crestfall row
+        // exists") silently skipped exactly that case on every install that had ever been seeded.
+        var existing = (await db.ZoneLocationConnections.AsNoTracking().ToListAsync())
+            .Select(ConnectionKey)
+            .ToHashSet(StringComparer.Ordinal);
 
-        // Idempotency: skip if any connections already exist for Crestfall locations.
-        var anyExist = await db.ZoneLocationConnections.AsNoTracking()
-            .AnyAsync(c => crestfallLocationSlugs.Contains(c.FromLocationSlug));
+        var missing = GetCrestfallConnections()
+            .Where(connection => !existing.Contains(ConnectionKey(connection)))
+            .ToList();
 
-        if (anyExist) return;
+        if (missing.Count == 0) return;
 
-        var connections = GetCrestfallConnections();
-        db.ZoneLocationConnections.AddRange(connections);
+        db.ZoneLocationConnections.AddRange(missing);
         await db.SaveChangesAsync();
     }
+
+    /// <summary>Identifies one connection row by everything that makes it distinct.</summary>
+    /// <param name="connection">Connection row to key.</param>
+    /// <returns>A stable, comparable key for the row's endpoints and type.</returns>
+    private static string ConnectionKey(ZoneLocationConnection connection) =>
+        string.Join(
+            '|',
+            connection.FromLocationSlug,
+            connection.ToLocationSlug ?? string.Empty,
+            connection.ToZoneId ?? string.Empty,
+            connection.ToRegionId ?? string.Empty,
+            connection.ConnectionType);
 
     private static ZoneLocationConnection[] GetCrestfallConnections() =>
     [
         // ── Tutorial staging (one-way) ────────────────────────────────────────
 
         // first-light-camp → crestfall-square
-        // One way on purpose: the camp is where a character wakes and the road out of it is walked once. A return road
-        // would make the tutorial staging point a permanent piece of Crestfall's walk graph, which is exactly what
-        // hiding the location is meant to avoid.
+        // One way on purpose: the camp is where a character wakes and the road out of it is walked once. A return
+        // road would make the tutorial staging point a permanent piece of Crestfall's walk graph, which is exactly
+        // what hiding the location is meant to avoid. Nothing reads this table at runtime — the graph a player
+        // actually walks is the map graph, where `MapGraphSeeder` authors the same one-way hop — so this row is the
+        // content record of that road rather than the road itself.
         new ZoneLocationConnection
         {
             FromLocationSlug = "first-light-camp",
