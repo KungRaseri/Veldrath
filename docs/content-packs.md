@@ -310,11 +310,21 @@ seeder edit, not a Foundry replay, and not a reset.
 **Rollout and proof.** Preflight on a restored copy (run the `Up` body inside a transaction and roll it back), then
 quiesce other writers and instances while the migration applies. The committed proof is
 `scripts/verify-map-graph-upgrade.sh`: it seeds disposable PostgreSQL 17 with the real server from before the change,
-proves the rows were absent, starts the new server on that same database with no reseed or reset, and asserts the
-persisted rows, the migration history, unrelated authoring and activation/review survival, restart idempotence, a fresh
-database, an equivalent pre-existing node/edge carrying another uuid, and that a hostile slot or node aborts with no
+starts the new server on that same database with no reseed or reset, and compares the persisted seed-owned graph
+against the graph a fresh database gets — node ids and their topology, edge slots and their topology, and every map's
+entry node, as one digest. It also asserts the migration history, unrelated authoring and activation/review survival,
+restart idempotence, a fresh database, an equivalent pre-existing edge carrying another uuid and a label, a
+Foundry-authored map left alone, the pre-#270 seed converging through both migrations in order, and that an
+incompatible node identity, a frozen uuid worn by another edge or a named map with another owner aborts with no
 partial writes and no history row. Unit tests cannot cover this: the test factories build their schema with
 `EnsureCreated()` and never run a migration.
 
 The first such migration is `BackfillSeededMapDoorsAndArrivalHops`, which carries the twelve zone doors from #270 and
-the two region Arrival hops from #282.
+the two region Arrival hops from #282. The second is `RedriveMapGraphFromZoneLocations`, which replaces the authored
+topology with the one #358 derives from `ZoneLocation` + `ZoneLocationConnection` + `Zone.RegionId`: it removes every
+`:entry` arrival node and every node and edge no content row justifies, inserts the derived locations, region nodes,
+markers and doors, converges door targets and entry flags, and leaves the text, layout, uuid and label of an
+equivalent row untouched. It is the only migration in the family that deletes rows, so its `Down` is empty, its
+preflight names every excluded map, and an upgraded database must end with the same node ids, edge slots and counts
+as a fresh one.
+
