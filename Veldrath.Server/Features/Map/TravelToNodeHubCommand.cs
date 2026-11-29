@@ -1,5 +1,6 @@
 using MediatR;
 using Microsoft.Extensions.Logging;
+using RealmEngine.Data.Validation;
 using RealmEngine.Shared.Abstractions;
 using RealmEngine.Shared.Models;
 using Veldrath.Server.Data.Entities;
@@ -10,8 +11,8 @@ using ZoneEntity = Veldrath.Server.Data.Entities.Zone;
 namespace Veldrath.Server.Features.Map;
 
 /// <summary>
-/// Moves a character to an adjacent node on their current map, or through an exit node to
-/// the linked destination map. Validates visibility, adjacency, and destination availability.
+/// Walks a character to any node of the derived map graph — across one board or several — along a route of
+/// legal edges, or through an exit node to the node the arrival rule lands them on.
 /// </summary>
 /// <param name="CharacterId">Character performing the travel.</param>
 /// <param name="MapId">Map containing the selected node.</param>
@@ -50,6 +51,13 @@ public record TravelToNodeHubResult
 
     /// <summary>Gets a human-readable outcome message.</summary>
     public string? Message { get; init; }
+
+    /// <summary>
+    /// Gets the ordered node ids the journey walked, from the character's current node to the node they landed on:
+    /// a one-hop walk has two entries, and a crossing appends the node the arrival rule lands them on. A route
+    /// carried by the graph therefore answers "which way did I come" without a second round trip.
+    /// </summary>
+    public IReadOnlyList<string> Path { get; init; } = [];
 
     /// <summary>Gets the zone the character is in after the action, or <see langword="null"/> on a region map.</summary>
     public string? ZoneId { get; init; }
@@ -202,22 +210,30 @@ public class TravelToNodeHubCommandHandler
         if (map is null)
             return Fail($"Map '{request.MapId}' was not found");
 
+        // The journey starts where the character stands, which is not necessarily the board they asked for: a
+        // destination two boards away is a route, not a refusal. Without a recorded position the requested board's
+        // entry node is where the character is placed, exactly as before.
+        var originMap = map;
         if (!string.IsNullOrWhiteSpace(character.CurrentMapId) &&
             !string.Equals(character.CurrentMapId, map.Id, StringComparison.OrdinalIgnoreCase))
         {
-            return Fail("Character is not on the requested map");
+            var standingOn = await _mapRepo.GetMapAsync(character.CurrentMapId, cancellationToken);
+            if (standingOn is null)
+                return Fail($"Character's current map '{character.CurrentMapId}' was not found");
+
+            originMap = standingOn;
         }
 
         var currentNodeId = string.IsNullOrWhiteSpace(character.CurrentNodeId)
-            ? map.EntryNodeId
+            ? originMap.EntryNodeId
             : character.CurrentNodeId;
 
         if (string.IsNullOrWhiteSpace(currentNodeId))
             return Fail("Character has no valid position on this map");
 
-        var currentNode = FindNode(map, currentNodeId);
+        var currentNode = FindNode(originMap, currentNodeId);
         if (currentNode is null)
-            return Fail($"Current node '{currentNodeId}' does not exist on map '{map.Id}'");
+            return Fail($"Current node '{currentNodeId}' does not exist on map '{originMap.Id}'");
 
         var selectedNode = FindNode(map, request.NodeId);
         if (selectedNode is null)
@@ -227,10 +243,8 @@ public class TravelToNodeHubCommandHandler
             request.CharacterId,
             cancellationToken);
 
-        if (!IsVisible(selectedNode, unlockedSlugs, currentNode.Id))
-            return Fail($"Node '{selectedNode.DisplayName}' has not been discovered");
-
         if (string.IsNullOrWhiteSpace(selectedNode.TargetMapId) &&
+            string.Equals(originMap.Id, map.Id, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(selectedNode.Id, currentNode.Id, StringComparison.OrdinalIgnoreCase))
         {
             // Re-entering where you already stand is a real case — the party action does it — so this
@@ -259,6 +273,7 @@ public class TravelToNodeHubCommandHandler
                 NodeType = selectedNode.NodeType.ToString(),
                 MapChanged = false,
                 Message = $"Already at {selectedNode.DisplayName}.",
+                Path = [selectedNode.Id],
                 ZoneId = hereZoneId,
                 LocationSlug = hereLocationSlug,
                 ArrivalNodeId = selectedNode.Id,
@@ -274,26 +289,35 @@ public class TravelToNodeHubCommandHandler
             };
         }
 
-        if (!string.Equals(selectedNode.Id, currentNode.Id, StringComparison.OrdinalIgnoreCase))
+        // One route, from where the character stands to the node they asked for. A single hop is the degenerate case
+        // of the same search: the planner follows the graph's traversable edges in their declared direction and
+        // stops at the first node the character may not pass. It never teleports, never takes a shortcut and never
+        // reorders the graph — a multi-hop journey is a sequence of legal edges or it is a refusal.
+        var route = await new TravelRoutePlanner(
+                _mapRepo,
+                _locationRepo,
+                _instances,
+                unlockedSlugs,
+                request.CharacterId)
+            .PlanAsync(originMap, currentNode, map, selectedNode, cancellationToken);
+
+        if (route.Outcome == TravelRouteOutcome.Blocked)
         {
-            var edges = await _mapRepo.GetOutgoingEdgesAsync(
-                map.Id,
-                currentNode.Id,
-                cancellationToken);
-
-            var adjacent = edges.Any(edge =>
-                edge.IsTraversable &&
-                string.Equals(edge.ToNodeId, selectedNode.Id, StringComparison.OrdinalIgnoreCase));
-
-            if (!adjacent)
-                return Fail($"There is no direct path from '{currentNode.DisplayName}' to '{selectedNode.DisplayName}'");
+            return Fail(
+                $"The path to '{selectedNode.DisplayName}' is blocked at " +
+                $"'{route.Blocker!.Node.DisplayName}': {route.Blocker.Requirement}.");
         }
+
+        if (route.Outcome == TravelRouteOutcome.NoPath)
+            return Fail($"There is no path from '{currentNode.DisplayName}' to '{selectedNode.DisplayName}'");
+
+        var path = route.Waypoints.Select(waypoint => waypoint.Node.Id).ToList();
 
         var destinationMap = map;
         var destinationNode = selectedNode;
         var declaredArrivalNode = selectedNode;
         var edgeLocationSlug = (string?)null;
-        var mapChanged = false;
+        var mapChanged = !string.Equals(originMap.Id, map.Id, StringComparison.OrdinalIgnoreCase);
 
         if (!string.IsNullOrWhiteSpace(selectedNode.TargetMapId))
         {
@@ -321,22 +345,25 @@ public class TravelToNodeHubCommandHandler
             var landedOnRoad = EdgeLanding.Resolve(
                 targetMap,
                 map,
-                candidate => IsVisible(candidate, unlockedSlugs, currentNodeId: null));
+                candidate => TravelRoutePlanner.IsVisible(candidate, unlockedSlugs, currentNodeId: null));
 
             var arrival = landedOnRoad ?? targetNode;
-
-            // The visibility gate belongs to the node actually landed on. It used to run against the declared
-            // target only, which is why a zone whose default ingress is a hidden staging point (Crestfall's camp)
-            // refused every traveller coming in from the region board, even though the road in is a public square.
-            if (!IsVisible(arrival, unlockedSlugs, currentNodeId: null))
-                return Fail($"Destination '{arrival.DisplayName}' has not been discovered");
 
             destinationMap = targetMap;
             destinationNode = arrival;
             declaredArrivalNode = targetNode;
             edgeLocationSlug = landedOnRoad?.RefId;
             mapChanged = true;
+            path.Add(arrival.Id);
         }
+
+        // The visibility gate belongs to the node actually landed on. It used to run against the declared target
+        // only, which is why a zone whose default ingress is a hidden staging point (Crestfall's camp) refused every
+        // traveller coming in from the region board, even though the road in is a public square. The destination is
+        // deliberately exempt from the route's passage rule — a character may walk to the staged camp they were
+        // placed on, exactly as they may re-enter the node they already occupy.
+        if (!TravelRoutePlanner.IsVisible(destinationNode, unlockedSlugs, currentNode.Id))
+            return Fail(DescribeUnreachableDestination(destinationNode));
 
         var zoneId = destinationMap.MapType == MapType.Zone
             ? destinationMap.OwnerId
@@ -406,10 +433,12 @@ public class TravelToNodeHubCommandHandler
             : [];
 
         _logger.LogInformation(
-            "Character {CharacterIdPrefix} travelled to {MapId}/{NodeId} (declared arrival {ArrivalNodeId}, road {EdgeLocationSlug}, map changed: {MapChanged})",
+            "Character {CharacterIdPrefix} travelled {HopCount} hop(s) to {MapId}/{NodeId} (route {Route}, declared arrival {ArrivalNodeId}, road {EdgeLocationSlug}, map changed: {MapChanged})",
             request.CharacterId.ToString()[..8],
+            path.Count - 1,
             destinationMap.Id,
             destinationNode.Id,
+            string.Join(" → ", path),
             declaredArrivalNode.Id,
             edgeLocationSlug ?? "-",
             mapChanged);
@@ -426,6 +455,7 @@ public class TravelToNodeHubCommandHandler
             NodeType = destinationNode.NodeType.ToString(),
             MapChanged = mapChanged,
             Message = message,
+            Path = path,
             ZoneId = zoneId,
             RegionId = regionId,
             LocationSlug = locationSlug,
@@ -522,22 +552,17 @@ public class TravelToNodeHubCommandHandler
         map.Nodes.FirstOrDefault(node =>
             string.Equals(node.Id, nodeId, StringComparison.OrdinalIgnoreCase));
 
-    private static bool IsVisible(
-        MapNodeEntry node,
-        IReadOnlySet<string> unlockedSlugs,
-        string? currentNodeId)
-    {
-        if (!node.IsHidden)
-            return true;
-
-        if (!string.IsNullOrWhiteSpace(currentNodeId) &&
-            string.Equals(node.Id, currentNodeId, StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        return node.RefId is not null && unlockedSlugs.Contains(node.RefId);
-    }
+    /// <summary>
+    /// Names why the node the character would land on refuses them. A content gate is the legible case — the
+    /// character has not earned the quest, item or achievement it names — and the rest fall back to the wording a
+    /// hidden destination has always had.
+    /// </summary>
+    /// <param name="node">The node the arrival would land on.</param>
+    /// <returns>The refusal text.</returns>
+    private static string DescribeUnreachableDestination(MapNodeEntry node) =>
+        UnlockKeyCatalogue.IsContentGated(node.UnlockType) && !string.IsNullOrWhiteSpace(node.UnlockKey)
+            ? $"Destination '{node.DisplayName}' is locked behind {node.UnlockType} '{node.UnlockKey}'"
+            : $"Destination '{node.DisplayName}' has not been discovered";
 
     /// <summary>
     /// Resolves which SignalR scope the arrival belongs to. A public location belongs to the shared scope of the
@@ -611,6 +636,357 @@ public class TravelToNodeHubCommandHandler
 
     private static TravelToNodeHubResult Fail(string message) =>
         new() { Success = false, ErrorMessage = message };
+}
+
+/// <summary>How a planned journey ended.</summary>
+internal enum TravelRouteOutcome
+{
+    /// <summary>Every hop is legal and <see cref="TravelRoute.Waypoints"/> is the route.</summary>
+    Found,
+
+    /// <summary>No directed path joins the two nodes, whatever the character is allowed to pass.</summary>
+    NoPath,
+
+    /// <summary>A path exists, but a node on it refuses passage; <see cref="TravelRoute.Blocker"/> names it.</summary>
+    Blocked,
+}
+
+/// <summary>One node a journey stands on, paired with the board that carries it.</summary>
+/// <param name="Map">Graph the node lives on.</param>
+/// <param name="Node">The node itself.</param>
+internal sealed record TravelWaypoint(MapGraph Map, MapNodeEntry Node);
+
+/// <summary>The node that refused passage, and the requirement the character failed there.</summary>
+/// <param name="MapId">Board the blocking node lives on.</param>
+/// <param name="Node">The blocking node.</param>
+/// <param name="Requirement">What the character lacks, phrased as the reason: <c>it is locked behind quest 'x'</c>.</param>
+internal sealed record TravelBlocker(string MapId, MapNodeEntry Node, string Requirement);
+
+/// <summary>What a route search found.</summary>
+/// <param name="Outcome">Whether a route was found, blocked, or absent.</param>
+/// <param name="Waypoints">The route, origin first, when <paramref name="Outcome"/> is <see cref="TravelRouteOutcome.Found"/>.</param>
+/// <param name="Blocker">The node that refused the journey, when <paramref name="Outcome"/> is <see cref="TravelRouteOutcome.Blocked"/>.</param>
+internal sealed record TravelRoute(
+    TravelRouteOutcome Outcome,
+    IReadOnlyList<TravelWaypoint> Waypoints,
+    TravelBlocker? Blocker);
+
+/// <summary>
+/// Plans a journey over the derived map graph: a breadth-first route from the character's own node to the requested
+/// node, following traversable edges in their declared direction and applying the arrival rule to every door.
+/// </summary>
+/// <remarks>
+/// <para>
+/// A single hop is the degenerate case of this search, not a second implementation: the route is one edge, the
+/// passage rules run against the destination, and the caller's landing logic is unchanged.
+/// </para>
+/// <para>
+/// Passage is refused — never silently rerouted, and never trimmed to the last legal node — at the first node the
+/// character may not stand on: a place locked behind a quest, item or achievement they have not earned, a hidden
+/// place they have not discovered, and an instanced place they hold no open run in. The destination itself is exempt
+/// from that rule; it keeps the arrival's own visibility check, which is also what lets a character walk back to the
+/// staged camp they were placed on. When the only route to a destination crosses a refused node the refusal names
+/// both the node and the requirement, so gating stays legible.
+/// </para>
+/// <para>
+/// The search is iterative, visits every node at most once, and caps a route at the number of nodes the boards it
+/// has loaded carry, so a cyclic or hand-edited graph cannot turn a walk into a loop.
+/// </para>
+/// </remarks>
+internal sealed class TravelRoutePlanner
+{
+    private readonly IMapGraphRepository _maps;
+    private readonly IZoneLocationRepository _locations;
+    private readonly IZoneInstanceService _instances;
+    private readonly IReadOnlySet<string> _unlocked;
+    private readonly Guid _characterId;
+
+    // Boards load lazily as the search crosses doors, and a missing board is cached too: a door that names one must
+    // not be re-read every time the search meets it.
+    private readonly Dictionary<string, MapGraph?> _boards = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ZoneLocationEntry?> _catalog = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, bool> _enrolled = new(StringComparer.Ordinal);
+
+    /// <summary>Initializes a new planner for one journey.</summary>
+    /// <param name="maps">Map graph repository the boards are read through.</param>
+    /// <param name="locations">Zone-location catalog, read for the instanced flag on a node's location.</param>
+    /// <param name="instances">Instance-run service, asked whether the character holds a run at a room.</param>
+    /// <param name="unlockedSlugs">Location slugs the character has unlocked.</param>
+    /// <param name="characterId">Character making the journey.</param>
+    internal TravelRoutePlanner(
+        IMapGraphRepository maps,
+        IZoneLocationRepository locations,
+        IZoneInstanceService instances,
+        IReadOnlySet<string> unlockedSlugs,
+        Guid characterId)
+    {
+        _maps = maps;
+        _locations = locations;
+        _instances = instances;
+        _unlocked = unlockedSlugs;
+        _characterId = characterId;
+    }
+
+    /// <summary>
+    /// Whether the character may see a node: everything unhidden, plus a hidden place they have unlocked, plus the
+    /// node they already occupy.
+    /// </summary>
+    /// <param name="node">Node being judged.</param>
+    /// <param name="unlockedSlugs">Location slugs the character has unlocked.</param>
+    /// <param name="currentNodeId">Node the character stands on, which they may always see.</param>
+    /// <returns><see langword="true"/> when the node is visible to the character.</returns>
+    internal static bool IsVisible(
+        MapNodeEntry node,
+        IReadOnlySet<string> unlockedSlugs,
+        string? currentNodeId)
+    {
+        if (!node.IsHidden)
+            return true;
+
+        if (!string.IsNullOrWhiteSpace(currentNodeId) &&
+            string.Equals(node.Id, currentNodeId, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return node.RefId is not null && unlockedSlugs.Contains(node.RefId);
+    }
+
+    /// <summary>Plans the route from the character's node to the requested node.</summary>
+    /// <param name="originMap">Board the character stands on.</param>
+    /// <param name="originNode">Node the character stands on.</param>
+    /// <param name="destinationMap">Board the requested node lives on.</param>
+    /// <param name="destinationNode">Node being travelled to.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The route, or the reason there is none.</returns>
+    internal async Task<TravelRoute> PlanAsync(
+        MapGraph originMap,
+        MapNodeEntry originNode,
+        MapGraph destinationMap,
+        MapNodeEntry destinationNode,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(originMap);
+        ArgumentNullException.ThrowIfNull(originNode);
+        ArgumentNullException.ThrowIfNull(destinationMap);
+        ArgumentNullException.ThrowIfNull(destinationNode);
+
+        var start = new TravelWaypoint(originMap, originNode);
+        var goalKey = Key(destinationMap.Id, destinationNode.Id);
+
+        Remember(originMap.Id, originMap);
+        Remember(destinationMap.Id, destinationMap);
+
+        // The journey the character may actually walk.
+        var route = await SearchAsync(start, goalKey, allowBlocked: false, cancellationToken);
+        if (route is not null)
+            return new TravelRoute(TravelRouteOutcome.Found, route, null);
+
+        // No legal route. Walk the same graph without the passage rules to find the node that refuses the journey,
+        // so the refusal names it and its requirement instead of reporting a wall as a missing road.
+        var unguarded = await SearchAsync(start, goalKey, allowBlocked: true, cancellationToken);
+        if (unguarded is null)
+            return new TravelRoute(TravelRouteOutcome.NoPath, [], null);
+
+        for (var index = 1; index < unguarded.Count - 1; index++)
+        {
+            var step = unguarded[index];
+            var requirement = await RefusalAsync(step, cancellationToken);
+            if (requirement is not null)
+                return new TravelRoute(
+                    TravelRouteOutcome.Blocked,
+                    unguarded,
+                    new TravelBlocker(step.Map.Id, step.Node, requirement));
+        }
+
+        return new TravelRoute(TravelRouteOutcome.NoPath, [], null);
+    }
+
+    /// <summary>Breadth-first walk of the graph, optionally honouring the passage rules.</summary>
+    /// <param name="start">Node the journey begins on.</param>
+    /// <param name="goalKey">Key of the node being travelled to.</param>
+    /// <param name="allowBlocked">Whether nodes that refuse passage may be crossed, for locating the refusal.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The shortest route, or <see langword="null"/> when no route exists.</returns>
+    private async Task<List<TravelWaypoint>?> SearchAsync(
+        TravelWaypoint start,
+        string goalKey,
+        bool allowBlocked,
+        CancellationToken cancellationToken)
+    {
+        var visited = new HashSet<string>(StringComparer.Ordinal) { Key(start.Map.Id, start.Node.Id) };
+        var queue = new Queue<List<TravelWaypoint>>();
+        queue.Enqueue([start]);
+
+        while (queue.Count > 0)
+        {
+            var path = queue.Dequeue();
+
+            // A route may not be longer than the boards carry nodes: a journey that revisits a node is not a
+            // journey, and the cap bounds a graph somebody edited into a cycle.
+            if (path.Count > NodeCount())
+                continue;
+
+            foreach (var next in await SuccessorsAsync(path[^1], cancellationToken))
+            {
+                var key = Key(next.Map.Id, next.Node.Id);
+
+                if (string.Equals(key, goalKey, StringComparison.Ordinal))
+                {
+                    // Breadth-first: the first sight of the destination is a shortest route to it.
+                    return [.. path, next];
+                }
+
+                if (!visited.Add(key))
+                    continue;
+
+                if (!allowBlocked && await RefusalAsync(next, cancellationToken) is not null)
+                    continue;
+
+                queue.Enqueue([.. path, next]);
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The nodes one step away: every traversable edge leaving the node in its declared direction, plus the landing
+    /// a door leads to when the node crosses maps.
+    /// </summary>
+    /// <param name="here">Node the walk stands on.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The nodes reachable from <paramref name="here"/> in one hop.</returns>
+    private async Task<IReadOnlyList<TravelWaypoint>> SuccessorsAsync(
+        TravelWaypoint here,
+        CancellationToken cancellationToken)
+    {
+        var next = new List<TravelWaypoint>();
+
+        foreach (var edge in here.Map.Edges)
+        {
+            if (!edge.IsTraversable ||
+                !string.Equals(edge.FromNodeId, here.Node.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var reached = FindNode(here.Map, edge.ToNodeId);
+            if (reached is not null)
+                next.Add(new TravelWaypoint(here.Map, reached));
+        }
+
+        if (!string.IsNullOrWhiteSpace(here.Node.TargetMapId))
+        {
+            var target = await MapAsync(here.Node.TargetMapId, cancellationToken);
+            var landing = target is null ? null : LandingIn(target, here.Map, here.Node);
+            if (target is not null && landing is not null)
+                next.Add(new TravelWaypoint(target, landing));
+        }
+
+        return next;
+    }
+
+    /// <summary>
+    /// The node a door lands a traveller on inside the map it leads to: the road that leaves toward where they came
+    /// from, or the door's declared arrival when no road applies. This is the same rule the arrival itself applies —
+    /// planning a route through a different node would route the character through a place they never stand on.
+    /// </summary>
+    /// <param name="target">Graph being entered.</param>
+    /// <param name="source">Graph being left.</param>
+    /// <param name="door">Node declaring the crossing.</param>
+    /// <returns>The landing node, or <see langword="null"/> when the door declares nothing the target carries.</returns>
+    private MapNodeEntry? LandingIn(MapGraph target, MapGraph source, MapNodeEntry door)
+    {
+        var declaredId = string.IsNullOrWhiteSpace(door.TargetNodeId) ? target.EntryNodeId : door.TargetNodeId;
+        var declared = string.IsNullOrWhiteSpace(declaredId) ? null : FindNode(target, declaredId);
+        if (declared is null)
+            return null;
+
+        return EdgeLanding.Resolve(target, source, candidate => IsVisible(candidate, _unlocked, currentNodeId: null))
+               ?? declared;
+    }
+
+    /// <summary>
+    /// Why the character may not pass a node, or <see langword="null"/> when they may. A content-gated place names
+    /// the gate; a merely hidden one reports that it has not been discovered; an instanced place asks whether the
+    /// character holds an open run inside it, because a room nobody is running is not a road.
+    /// </summary>
+    /// <param name="waypoint">Node being judged.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The requirement that failed, or <see langword="null"/> when passage is allowed.</returns>
+    private async Task<string?> RefusalAsync(TravelWaypoint waypoint, CancellationToken cancellationToken)
+    {
+        var node = waypoint.Node;
+
+        if (node.IsHidden && !IsVisible(node, _unlocked, currentNodeId: null))
+        {
+            return UnlockKeyCatalogue.IsContentGated(node.UnlockType) && !string.IsNullOrWhiteSpace(node.UnlockKey)
+                ? $"it is locked behind {node.UnlockType} '{node.UnlockKey}'"
+                : "it has not been discovered";
+        }
+
+        if (node.NodeType != MapNodeType.Location || string.IsNullOrWhiteSpace(node.RefId))
+            return null;
+
+        var location = await LocationAsync(node.RefId);
+        if (location?.IsInstanced != true)
+            return null;
+
+        var enrolledKey = $"{location.ZoneId}/{location.Slug}";
+        if (!_enrolled.TryGetValue(enrolledKey, out var enrolled))
+        {
+            var run = await _instances.FindResumableAsync(
+                location.ZoneId,
+                location.Slug,
+                _characterId,
+                cancellationToken);
+
+            enrolled = run is not null;
+            _enrolled[enrolledKey] = enrolled;
+        }
+
+        return enrolled ? null : "it is an instanced location the character has no open run inside";
+    }
+
+    /// <summary>Reads a board, caching the miss as well as the hit.</summary>
+    /// <param name="mapId">Board identifier.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The board, or <see langword="null"/> when it is not there.</returns>
+    private async Task<MapGraph?> MapAsync(string mapId, CancellationToken cancellationToken)
+    {
+        if (_boards.TryGetValue(mapId, out var known))
+            return known;
+
+        var map = await _maps.GetMapAsync(mapId, cancellationToken);
+        Remember(mapId, map);
+        return map;
+    }
+
+    /// <summary>Reads a location's catalog row, caching the miss as well as the hit.</summary>
+    /// <param name="slug">Location slug.</param>
+    /// <returns>The location, or <see langword="null"/> when the catalog has no row for it.</returns>
+    private async Task<ZoneLocationEntry?> LocationAsync(string slug)
+    {
+        if (_catalog.TryGetValue(slug, out var known))
+            return known;
+
+        var location = await _locations.GetBySlugAsync(slug);
+        _catalog[slug] = location;
+        return location;
+    }
+
+    private void Remember(string mapId, MapGraph? map) => _boards[mapId] = map;
+
+    /// <summary>How many nodes the boards loaded so far carry — the longest route the graph can possibly hold.</summary>
+    /// <returns>The node count across every loaded board.</returns>
+    private int NodeCount() => _boards.Values.Where(map => map is not null).Sum(map => map!.Nodes.Count);
+
+    private static string Key(string mapId, string nodeId) => $"{mapId}\u001f{nodeId}";
+
+    private static MapNodeEntry? FindNode(MapGraph map, string nodeId) =>
+        map.Nodes.FirstOrDefault(node =>
+            string.Equals(node.Id, nodeId, StringComparison.OrdinalIgnoreCase));
 }
 
 /// <summary>
