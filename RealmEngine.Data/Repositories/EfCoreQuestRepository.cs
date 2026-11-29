@@ -53,6 +53,7 @@ public class EfCoreQuestRepository(ContentDbContext db, ILogger<EfCoreQuestRepos
         Objectives = MapObjectives(e),
         GoldReward = e.Stats.GoldReward ?? 0,
         XpReward = e.Stats.XpReward ?? 0,
+        RewardItems = MapRewardItems(e),
     };
 
     /// <summary>
@@ -84,6 +85,43 @@ public class EfCoreQuestRepository(ContentDbContext db, ILogger<EfCoreQuestRepos
         }
 
         return objectives;
+    }
+
+    /// <summary>
+    /// Projects the catalog's item reward rows — and only those — into the model the turn-in path pays from.
+    /// </summary>
+    /// <remarks>
+    /// The reward collection mixes channels: <c>item</c> rows name an item, while <c>gold</c>, <c>xp</c> and
+    /// <c>reputation</c> rows restate (or, for reputation, promise) another channel. Gold and experience are paid
+    /// from <see cref="QuestStats.GoldReward"/>/<see cref="QuestStats.XpReward"/>, so projecting those rows here as
+    /// well would pay them twice. Item copies are read from <c>quantity</c> and fall back to <c>amount</c>, because
+    /// authored content may use either; a row that names no item or no positive count is dropped rather than
+    /// granted as a zero-quantity stack.
+    /// </remarks>
+    private static List<QuestItemReward> MapRewardItems(Entities.Quest e)
+    {
+        var rewards = e.Rewards?.Items;
+        if (rewards is null)
+            return [];
+
+        var items = new List<QuestItemReward>();
+        foreach (var reward in rewards)
+        {
+            if (!string.Equals(reward.Type?.Trim(), "item", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var itemRef = reward.ItemSlug?.Trim();
+            if (string.IsNullOrEmpty(itemRef))
+                continue;
+
+            var quantity = reward.Quantity ?? reward.Amount ?? 1;
+            if (quantity < 1)
+                continue;
+
+            items.Add(new QuestItemReward(itemRef, quantity));
+        }
+
+        return items;
     }
 
     /// <summary>

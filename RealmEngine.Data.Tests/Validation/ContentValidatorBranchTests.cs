@@ -457,6 +457,140 @@ public class ContentValidatorBranchTests
         result.Issues.Should().BeEmpty();
     }
 
+    [Fact]
+    public void Quest_item_reward_without_an_item_is_rejected()
+    {
+        // Arrange
+        var quest = QuestWith(Objective("kill", "giant-rat"));
+        quest.Rewards = new QuestRewards
+        {
+            Items = [new QuestReward { Type = "item", ItemSlug = "  ", Quantity = 1 }],
+        };
+
+        // Act
+        var result = new QuestValidator().Validate(quest, Catalog);
+
+        // Assert
+        result.Errors.Should().ContainSingle(issue =>
+            issue.Rule == ContentRules.QuestRewardInvalid && issue.Field == "rewards.items[0].itemSlug");
+    }
+
+    [Fact]
+    public void Quest_item_reward_pointing_at_a_missing_item_is_rejected()
+    {
+        // Arrange: the turn-in pays this row into the bag, so an unresolvable slug would pay nothing at all.
+        var quest = QuestWith(Objective("kill", "giant-rat"));
+        quest.Rewards = new QuestRewards
+        {
+            Items = [new QuestReward { Type = "item", ItemDomain = "items/general", ItemSlug = "ghost-potion", Quantity = 1 }],
+        };
+
+        // Act
+        var result = new QuestValidator().Validate(quest, Catalog);
+
+        // Assert
+        result.Errors.Should().ContainSingle(issue =>
+            issue.Rule == ContentRules.MissingQuestRewardItem && issue.Field == "rewards.items[0].itemSlug");
+    }
+
+    [Fact]
+    public void Quest_item_reward_with_a_complete_valid_row_passes()
+    {
+        // Arrange
+        var quest = QuestWith(Objective("kill", "giant-rat"));
+        quest.Rewards = new QuestRewards
+        {
+            Items = [new QuestReward { Type = "item", ItemDomain = "items/general", ItemSlug = "iron-sword", Quantity = 2 }],
+        };
+
+        // Act
+        var result = new QuestValidator().Validate(quest, Catalog);
+
+        // Assert
+        result.IsValid.Should().BeTrue();
+        result.Issues.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Quest_gold_reward_row_disagreeing_with_the_stats_is_rejected()
+    {
+        // Arrange: the turn-in pays the stats figure, so a row naming a different amount promises gold twice over.
+        var quest = QuestWith(Objective("kill", "giant-rat"));
+        quest.Stats = new QuestStats { GoldReward = 10 };
+        quest.Rewards = new QuestRewards
+        {
+            Items = [new QuestReward { Type = "gold", Amount = 15 }],
+        };
+
+        // Act
+        var result = new QuestValidator().Validate(quest, Catalog);
+
+        // Assert
+        result.Errors.Should().ContainSingle(issue =>
+            issue.Rule == ContentRules.QuestRewardInvalid && issue.Field == "rewards.items[0].amount");
+    }
+
+    [Fact]
+    public void Quest_gold_reward_row_matching_the_stats_passes()
+    {
+        var quest = QuestWith(Objective("kill", "giant-rat"));
+        quest.Stats = new QuestStats { GoldReward = 10 };
+        quest.Rewards = new QuestRewards
+        {
+            Items = [new QuestReward { Type = "gold", Amount = 10 }],
+        };
+
+        var result = new QuestValidator().Validate(quest, Catalog);
+
+        result.IsValid.Should().BeTrue();
+        result.Issues.Should().BeEmpty("the redundant row agrees with what the turn-in pays");
+    }
+
+    [Fact]
+    public void Quest_authored_reputation_reward_only_warns()
+    {
+        // Nothing pays reputation: the character has no reputation store, so the content must not promise it.
+        var quest = QuestWith(Objective("kill", "giant-rat"));
+        quest.Stats = new QuestStats { ReputationReward = 10 };
+
+        var result = new QuestValidator().Validate(quest, Catalog);
+
+        result.IsValid.Should().BeTrue();
+        result.Warnings.Should().ContainSingle(issue =>
+            issue.Rule == ContentRules.QuestReputationUnpaid && issue.Field == "stats.reputationReward");
+    }
+
+    [Fact]
+    public void Quest_reputation_reward_row_only_warns()
+    {
+        var quest = QuestWith(Objective("kill", "giant-rat"));
+        quest.Rewards = new QuestRewards
+        {
+            Items = [new QuestReward { Type = "reputation", Amount = 25 }],
+        };
+
+        var result = new QuestValidator().Validate(quest, Catalog);
+
+        result.IsValid.Should().BeTrue();
+        result.Warnings.Should().ContainSingle(issue =>
+            issue.Rule == ContentRules.QuestReputationUnpaid && issue.Field == "rewards.items[0]");
+    }
+
+    [Fact]
+    public void Quest_reward_row_with_an_unknown_type_is_rejected()
+    {
+        var quest = QuestWith(Objective("kill", "giant-rat"));
+        quest.Rewards = new QuestRewards
+        {
+            Items = [new QuestReward { Type = "loot-box" }],
+        };
+
+        var result = new QuestValidator().Validate(quest, Catalog);
+
+        result.Errors.Should().ContainSingle(issue =>
+            issue.Rule == ContentRules.DiscriminatorUnknown && issue.Field == "rewards.items[0].type");
+    }
+
     // ── PowerValidator ───────────────────────────────────────────────────────
 
     private static Power Spell() => new()

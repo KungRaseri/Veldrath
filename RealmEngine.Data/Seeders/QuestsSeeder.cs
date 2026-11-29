@@ -5,6 +5,12 @@ using RealmEngine.Data.Persistence;
 namespace RealmEngine.Data.Seeders;
 
 /// <summary>Seeds baseline <see cref="Quest"/> rows into <see cref="ContentDbContext"/>.</summary>
+/// <remarks>
+/// No quest authors a reputation reward. The Veldrath character has no reputation store — the engine's
+/// <c>FactionReputations</c> live on a save game the server never persists — so a seeded value would promise a
+/// currency no runtime path can pay. <see cref="Validation.Content.QuestValidator"/> warns about any authored
+/// reputation reward for the same reason; put the values back when a reputation store exists.
+/// </remarks>
 public static class QuestsSeeder
 {
     /// <summary>Seeds all quest rows (idempotent).</summary>
@@ -87,9 +93,8 @@ public static class QuestsSeeder
                 UpdatedAt    = now,
                 Stats = new QuestStats
                 {
-                    XpReward         = 150,
-                    GoldReward       = 30,
-                    ReputationReward = 10,
+                    XpReward   = 150,
+                    GoldReward = 30,
                 },
                 Traits = new QuestTraits
                 {
@@ -137,9 +142,8 @@ public static class QuestsSeeder
                 UpdatedAt    = now,
                 Stats = new QuestStats
                 {
-                    XpReward         = 75,
-                    GoldReward       = 15,
-                    ReputationReward = 5,
+                    XpReward   = 75,
+                    GoldReward = 15,
                 },
                 Traits = new QuestTraits
                 {
@@ -168,7 +172,7 @@ public static class QuestsSeeder
                     [
                         new QuestReward { Type = "xp",   Amount = 75  },
                         new QuestReward { Type = "gold", Amount = 15  },
-                        new QuestReward { Type = "item", ItemDomain = "items/general", ItemSlug = "health-potion", Amount = 3 },
+                        new QuestReward { Type = "item", ItemDomain = "items/general", ItemSlug = "health-potion", Quantity = 3 },
                     ],
                 },
             },
@@ -186,9 +190,8 @@ public static class QuestsSeeder
                 UpdatedAt    = now,
                 Stats = new QuestStats
                 {
-                    XpReward         = 400,
-                    GoldReward       = 80,
-                    ReputationReward = 25,
+                    XpReward   = 400,
+                    GoldReward = 80,
                 },
                 Traits = new QuestTraits
                 {
@@ -231,7 +234,6 @@ public static class QuestsSeeder
                     [
                         new QuestReward { Type = "xp",   Amount = 400 },
                         new QuestReward { Type = "gold", Amount = 80  },
-                        new QuestReward { Type = "reputation", Amount = 25 },
                     ],
                 },
             }
