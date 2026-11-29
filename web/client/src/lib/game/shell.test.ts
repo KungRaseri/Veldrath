@@ -108,7 +108,12 @@ const rock: GroundItem = {
 	quantity: 2
 };
 
-/** A connected session standing in the market with the map loaded. */
+/**
+ * A connected session standing in the market with the map loaded and the server's reachability applied.
+ *
+ * Travel is planned server-side, so the session reads the reachable set from `MapGraphReceived`; the
+ * fixture hands it the same thing the server would: the woods one walk away, the crypt two.
+ */
 function playing(overrides: Partial<GameSession> = {}): GameSession {
 	const session = new GameSession();
 	session.phase = 'connected';
@@ -117,6 +122,7 @@ function playing(overrides: Partial<GameSession> = {}): GameSession {
 	session.map = graph();
 	session.currentNodeId = 'market';
 	session.selectedNodeId = 'market';
+	session.reachableNodeIds = ['woods', 'crypt'];
 
 	Object.assign(session, overrides);
 	return session;
@@ -155,13 +161,33 @@ describe('GameScreen', () => {
 		expect(travel).toHaveBeenCalledWith('woods');
 	});
 
-	it('disables travel to a node that is not adjacent', async () => {
+	it('offers a destination two walks away, because the server plans the route', async () => {
+		// The market's only edge to the crypt is not traversable; the walk runs market → woods → crypt. The server
+		// says the crypt is reachable, so the panel offers it in one request instead of refusing it as not adjacent.
 		const session = playing({ selectedNodeId: 'crypt' });
+		const travel = vi.spyOn(session, 'travel');
+
+		render(GameScreen, { props: { session, onLeave: vi.fn() } });
+		await fireEvent.click(screen.getByRole('button', { name: /Travel to Crypt/ }));
+
+		expect(travel).toHaveBeenCalledWith('crypt');
+	});
+
+	it('disables travel to a node the server says is unreachable, and says why', async () => {
+		const refusal =
+			"The path to 'Crypt' is blocked at 'Woods': it is locked behind quest 'the-road'.";
+		const session = playing({
+			selectedNodeId: 'crypt',
+			reachableNodeIds: ['woods'],
+			unreachableReasons: { crypt: refusal }
+		});
 
 		render(GameScreen, { props: { session, onLeave: vi.fn() } });
 
-		const button = screen.getByRole('button', { name: /Not directly reachable/ });
+		const button = screen.getByRole('button', { name: /Path unavailable/ });
 		expect(button.hasAttribute('disabled')).toBe(true);
+		// The explanation is the server's own sentence, not a generic "not adjacent" the client invented.
+		expect(screen.getByText(refusal)).toBeTruthy();
 	});
 
 	it('shows the current-location chip when the selected node is current', async () => {
@@ -334,7 +360,7 @@ describe('CardinalMap', () => {
 				map: graph(),
 				currentNodeId: 'market',
 				selectedNodeId: null,
-				adjacentNodeIds: ['woods'],
+				reachableNodeIds: ['woods'],
 				onSelect: vi.fn()
 			}
 		});

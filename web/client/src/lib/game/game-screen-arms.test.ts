@@ -191,6 +191,8 @@ describe('focus node and routes', () => {
 			nodes: [mapNode('market', { displayName: 'Market', refId: 'loc-market' }), woods, crypt],
 			edges: [mapEdge('woods', 'market'), mapEdge('woods', 'ghost')]
 		});
+		// Travel reachability comes from the server with the map; the woods are one walk from the market.
+		session.reachableNodeIds = ['market'];
 		const travel = vi.spyOn(session, 'travel');
 		const { container } = render(GameScreen, { props: { session, onLeave: vi.fn() } });
 
@@ -223,6 +225,8 @@ describe('local panel', () => {
 	it('offers a shortcut for a discovery that is adjacent and a chip for one that is not', async () => {
 		const session = playing();
 		session.map = mapGraph({ edges: [mapEdge('market', 'woods')] });
+		// The server says the woods are reachable; the shrine is not a node on this board at all.
+		session.reachableNodeIds = ['woods'];
 		session.lastSearch = {
 			rollValue: 12,
 			discovered: [
@@ -348,6 +352,7 @@ describe('partial payloads', () => {
 				{ slug: 'woods', displayName: undefined, typeKey: 'Location' } as unknown as SearchFinding
 			]
 		};
+		session.reachableNodeIds = ['woods'];
 		const { container } = render(GameScreen, { props: { session, onLeave: vi.fn() } });
 
 		const focusPanel = [...container.querySelectorAll<HTMLElement>('main section')][1];

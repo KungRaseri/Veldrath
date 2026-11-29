@@ -1108,8 +1108,9 @@ public class GameHub : Hub
     }
 
     /// <summary>
-    /// Moves the caller's active character along the map graph, validating adjacency and resolving
-    /// exit transitions. Sends <c>NodeTraveled</c> to the caller on success.
+    /// Moves the caller's active character to the requested node by planning a route over the map graph,
+    /// resolving exit transitions, and reporting the route it walked. Sends <c>NodeTraveled</c> to the caller
+    /// on success.
     /// </summary>
     /// <param name="request">Target map and node identifiers.</param>
     public async Task TravelToNode(TravelToNodeHubRequest request)

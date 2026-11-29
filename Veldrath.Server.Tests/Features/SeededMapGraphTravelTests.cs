@@ -7,6 +7,7 @@ using RealmEngine.Data.Persistence;
 using RealmEngine.Data.Repositories;
 using RealmEngine.Shared.Abstractions;
 using RealmEngine.Shared.Models;
+using Veldrath.Contracts.Map;
 using Veldrath.Server.Data.Entities;
 using Veldrath.Server.Data.Repositories;
 using Veldrath.Server.Features.Characters.Combat;
@@ -205,6 +206,163 @@ public class SeededMapGraphTravelTests
     }
 
     /// <summary>
+    /// The map the client draws agrees with the walk, over the whole seeded world: every node it refuses is refused
+    /// by <see cref="TravelToNodeHubCommandHandler"/> in exactly the same words, and a destination two or more edges
+    /// away is offered and then walked in one request.
+    /// </summary>
+    /// <remarks>
+    /// The two halves matter for different reasons. The refusal cross-check is what makes the disabled travel button
+    /// trustworthy: the client shows the map's sentence, so the map's sentence has to be the one travel would answer
+    /// with. The multi-hop half is the card itself — before this, a node two walks away read as unreachable and the
+    /// walk that the server already planned could never be asked for from the client. Both directions are asserted:
+    /// a node the map refuses is refused by the walk, and every node the map offers is walked in one request, so the
+    /// panel can neither hide a legal destination nor show a button the server rejects.
+    /// </remarks>
+    [Fact]
+    public async Task The_map_agrees_with_the_walk_on_the_seeded_graph()
+    {
+        await using var travel = await SeededTravel.CreateAsync();
+
+        var boards = travel.Maps
+            .Where(map => map.MapType == MapType.Zone)
+            .OrderBy(map => map.Id, StringComparer.Ordinal)
+            .ToList();
+
+        boards.Should().NotBeEmpty("the seeded world has to carry zone boards");
+
+        var multiHopWalks = new List<string>();
+        var refusalsChecked = new List<string>();
+        var offeredWalks = new List<string>();
+
+        foreach (var board in boards)
+        {
+            var origin = board.EntryNodeId is { Length: > 0 } entry &&
+                         board.Nodes.Any(node => string.Equals(node.Id, entry, StringComparison.Ordinal))
+                ? entry
+                : board.Nodes
+                    .Where(node => !node.IsHidden)
+                    .OrderBy(node => node.SortOrder)
+                    .Select(node => node.Id)
+                    .FirstOrDefault();
+
+            if (origin is null)
+                continue;
+
+            travel.PlaceAt(board.Id, origin);
+
+            var graph = await travel.Graph();
+
+            graph.Success.Should().BeTrue($"{board.Id}: {graph.ErrorMessage}");
+            graph.CurrentNodeId.Should().Be(origin);
+
+            // An independent hop count over the edges the map itself carries: a node listed as reachable may be
+            // several walks away, which is exactly what the client previously refused.
+            var distance = HopsFrom(graph.Map!.Edges, origin);
+
+            var multiHop = graph.ReachableNodeIds
+                .Where(nodeId => distance.GetValueOrDefault(nodeId, int.MaxValue) > 1)
+                // A door lands the walk on another board and appends that arrival to the path, so its route is not a
+                // pure in-board walk; the chain nodes are the case this test is about.
+                .Where(nodeId => string.IsNullOrWhiteSpace(
+                    graph.Map!.Nodes.FirstOrDefault(node => node.Id == nodeId)?.TargetMapId))
+                .OrderBy(nodeId => distance[nodeId])
+                .ThenBy(nodeId => nodeId, StringComparer.Ordinal)
+                .FirstOrDefault();
+
+            if (multiHop is not null)
+            {
+                var walked = await travel.Travel(multiHop);
+
+                walked.Success.Should().BeTrue($"{board.Id}: {walked.ErrorMessage}");
+                walked.Path[0].Should().Be(origin);
+                walked.Path[^1].Should().Be(multiHop);
+                walked.Path.Should().OnlyHaveUniqueItems("a route never revisits a node");
+
+                multiHopWalks.Add($"{board.Id}: {string.Join(" → ", walked.Path)}");
+                travel.PlaceAt(board.Id, origin);
+            }
+
+            foreach (var (nodeId, reason) in graph.UnreachableReasons)
+            {
+                var refused = await travel.Travel(nodeId);
+
+                refused.Success.Should().BeFalse(
+                    "{0}: the map refused '{1}', so the walk must too",
+                    board.Id,
+                    nodeId);
+                refused.ErrorMessage.Should().Be(reason, "the map shows the walk's own sentence");
+
+                refusalsChecked.Add($"{board.Id}: {reason}");
+                travel.PlaceAt(board.Id, origin);
+            }
+
+            // The other direction, which would be the worse failure of the two: every node the map offers has to be
+            // walked in one request, or the panel shows a button that the server then rejects.
+            foreach (var nodeId in graph.ReachableNodeIds.OrderBy(id => id, StringComparer.Ordinal))
+            {
+                var offered = await travel.Travel(nodeId);
+
+                offered.Success.Should().BeTrue(
+                    "{0}: the map offered '{1}', so the walk has to accept it — {2}",
+                    board.Id,
+                    nodeId,
+                    offered.ErrorMessage);
+                offered.Path.Should().OnlyHaveUniqueItems("a route never revisits a node");
+
+                travel.PlaceAt(board.Id, origin);
+                offeredWalks.Add($"{board.Id}: {nodeId}");
+            }
+        }
+
+        foreach (var walk in multiHopWalks.Take(6))
+            _output.WriteLine($"Map-offered multi-hop, walked in one request: {walk}");
+
+        foreach (var refusal in refusalsChecked.Take(6))
+            _output.WriteLine($"Map refusal, matched by the walk: {refusal}");
+
+        _output.WriteLine(
+            $"{boards.Count} zone boards: {multiHopWalks.Count} multi-hop walks, " +
+            $"{refusalsChecked.Count} refusals cross-checked, {offeredWalks.Count} map-offered nodes walked");
+
+        multiHopWalks.Should().NotBeEmpty(
+            "the seeded world has to hold a destination two or more walks away that the map offers");
+        refusalsChecked.Should().NotBeEmpty(
+            "the seeded world has to hold a node the map refuses, or the cross-check proves nothing");
+        offeredWalks.Should().NotBeEmpty(
+            "the seeded world has to hold nodes the map offers, or the walkable direction proves nothing");
+    }
+
+    /// <summary>Shortest edge distance from <paramref name="origin"/> over the visible graph the map returned.</summary>
+    /// <param name="edges">Edges of the returned board.</param>
+    /// <param name="origin">Node the walk starts on.</param>
+    /// <returns>Node id to hop count.</returns>
+    private static Dictionary<string, int> HopsFrom(IReadOnlyList<MapEdgeDto> edges, string origin)
+    {
+        var distance = new Dictionary<string, int>(StringComparer.Ordinal) { [origin] = 0 };
+        var queue = new Queue<string>();
+        queue.Enqueue(origin);
+
+        while (queue.Count > 0)
+        {
+            var here = queue.Dequeue();
+
+            foreach (var edge in edges.Where(candidate =>
+                         candidate.IsTraversable &&
+                         !candidate.IsHidden &&
+                         string.Equals(candidate.FromNodeId, here, StringComparison.Ordinal)))
+            {
+                if (distance.ContainsKey(edge.ToNodeId))
+                    continue;
+
+                distance[edge.ToNodeId] = distance[here] + 1;
+                queue.Enqueue(edge.ToNodeId);
+            }
+        }
+
+        return distance;
+    }
+
+    /// <summary>
     /// One seeded content database, one handler, and the character row the placements write through.
     /// </summary>
     private sealed class SeededTravel : IAsyncDisposable
@@ -217,18 +375,27 @@ public class SeededMapGraphTravelTests
             _probe = probe;
             _content = content;
             Handler = mocks.Handler;
+            _graphHandler = mocks.GraphHandler;
             Character = mocks.Character;
             Maps = mocks.Maps;
             _connections = mocks.Connections;
         }
 
         private readonly IReadOnlyList<ZoneLocationConnection> _connections;
+        private readonly GetMapGraphHubCommandHandler _graphHandler;
 
         public TravelToNodeHubCommandHandler Handler { get; }
 
         public CharacterEntity Character { get; }
 
         public IReadOnlyList<Map> Maps { get; }
+
+        /// <summary>Asks for the board the character stands on, exactly as the hub's <c>GetMapGraph</c> does.</summary>
+        /// <returns>The graph the client would draw, with the reachability the server computed for it.</returns>
+        public Task<GetMapGraphHubResult> Graph() =>
+            _graphHandler.Handle(
+                new GetMapGraphHubCommand(Character.Id),
+                CancellationToken.None);
 
         /// <summary>Seeds the catalog and wires the handler over it, the way the server does.</summary>
         /// <returns>A disposable travel harness.</returns>
@@ -318,6 +485,7 @@ public class SeededMapGraphTravelTests
     /// <summary>The handler and the fakes it reads the world through, built once per test.</summary>
     private sealed record TravelMockery(
         TravelToNodeHubCommandHandler Handler,
+        GetMapGraphHubCommandHandler GraphHandler,
         CharacterEntity Character,
         IReadOnlyList<Map> Maps,
         IReadOnlyList<ZoneLocationConnection> Connections)
@@ -454,7 +622,17 @@ public class SeededMapGraphTravelTests
                 instances.Object,
                 NullLogger<TravelToNodeHubCommandHandler>.Instance);
 
-            return new TravelMockery(handler, character, maps, connections);
+            // The map the client draws is answered by the sibling handler, over the same world and the same fakes —
+            // which is what lets a test prove the map's reachability and the walk agree.
+            var graphHandler = new GetMapGraphHubCommandHandler(
+                new EfCoreMapGraphRepository(content, NullLogger<EfCoreMapGraphRepository>.Instance),
+                characterRepo.Object,
+                unlockedRepo.Object,
+                locationRepo.Object,
+                instances.Object,
+                NullLogger<GetMapGraphHubCommandHandler>.Instance);
+
+            return new TravelMockery(handler, graphHandler, character, maps, connections);
         }
     }
 }

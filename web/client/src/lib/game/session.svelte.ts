@@ -131,6 +131,15 @@ export class GameSession {
 	map = $state<MapGraph | null>(null);
 	currentNodeId = $state<string | null>(null);
 	selectedNodeId = $state<string | null>(null);
+	/**
+	 * Nodes the server's travel planner can reach from {@link currentNodeId} on the current map.
+	 *
+	 * Travel is planned server-side over the whole graph — one edge or several, across doors — so the client must not
+	 * decide reachability from the edges it can see. This is that answer, refreshed with the map.
+	 */
+	reachableNodeIds = $state<string[]>([]);
+	/** Why the server refuses a visible node, keyed by node id, so a disabled control can explain itself. */
+	unreachableReasons = $state<Record<string, string>>({});
 	location = $state<LocationEnteredPayload | null>(null);
 	enemies = $state<SpawnedEnemy[]>([]);
 	inventory = $state<InventoryItem[]>([]);
@@ -214,6 +223,16 @@ export class GameSession {
 			)
 			.map((edge) => edge.toNodeId)
 			.filter((nodeId, index, all) => all.indexOf(nodeId) === index);
+	}
+
+	/**
+	 * Why the server would refuse travel to a node, or `null` when nothing is known against it.
+	 *
+	 * The sentence is the server's own — the one `TravelToNode` would answer with — so the panel never invents a
+	 * reason or re-derives the passage rules.
+	 */
+	unreachableReason(nodeId: string): string | null {
+		return this.unreachableReasons[nodeId] ?? null;
 	}
 
 	get zoneLabel(): string {
@@ -803,6 +822,9 @@ export class GameSession {
 			this.currentNodeId =
 				payload.currentNodeId ?? payload.map.entryNodeId ?? payload.map.nodes[0]?.id ?? null;
 			this.selectedNodeId = this.currentNodeId;
+			// The server plans travel, so it also says what is open from here; the panel offers exactly that.
+			this.reachableNodeIds = [...(payload.reachableNodeIds ?? [])];
+			this.unreachableReasons = { ...(payload.unreachableReasons ?? {}) };
 		});
 
 		hub.on('NodeTraveled', (payload: NodeTraveledPayload) => {
@@ -1524,7 +1546,20 @@ export class GameSession {
 		void this.requestLocationChests();
 		void this.requestLocationNpcs();
 
-		if (payload.mapChanged) await this.requestMapGraph(payload.mapId ?? null);
+		// Reachability is the server's answer and it moves with the character, so the board is re-read after every walk
+		// — not only when the walk changed boards — or the panel keeps offering the previous node's routes.
+		await this.requestMapGraph(payload.mapId ?? null);
+
+		// The server walked a route — one edge or several — and says which nodes it used. Say it back, so a multi-hop
+		// journey is legible instead of the character simply appearing somewhere else. Named after the re-read: a
+		// cross-board arrival is a node of the *new* board, which the map the client held before this walk cannot name.
+		const route = payload.path ?? [];
+		if (route.length > 2) {
+			const names = route.map(
+				(nodeId) => this.map?.nodes.find((node) => node.id === nodeId)?.displayName ?? nodeId
+			);
+			this.addSystemMessage(`Route: ${names.join(' → ')}`);
+		}
 	}
 
 	/** Clears the turn-in toast once the player has seen it. */

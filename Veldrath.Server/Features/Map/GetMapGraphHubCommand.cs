@@ -4,12 +4,14 @@ using RealmEngine.Shared.Abstractions;
 using RealmEngine.Shared.Models;
 using Veldrath.Contracts.Map;
 using Veldrath.Server.Data.Repositories;
+using Veldrath.Server.Features.Zones;
 
 namespace Veldrath.Server.Features.Map;
 
 /// <summary>
 /// Returns the map graph the character is currently on, or a specific requested map,
-/// with hidden nodes and edges filtered by the character's discovery state.
+/// with hidden nodes and edges filtered by the character's discovery state, and the
+/// nodes the travel planner can actually reach from where the character stands.
 /// </summary>
 /// <param name="CharacterId">Character requesting the map.</param>
 /// <param name="MapId">Optional map to load; defaults to the character's current map.</param>
@@ -31,14 +33,38 @@ public record GetMapGraphHubResult
     /// <summary>Gets the node the character occupies on the returned map, when known.</summary>
     public string? CurrentNodeId { get; init; }
 
+    /// <summary>
+    /// Gets the ids of the other nodes on <see cref="Map"/> a travel request from <see cref="CurrentNodeId"/> can
+    /// actually arrive at. The node the character stands on is not listed: the walk starts there.
+    /// </summary>
+    /// <remarks>
+    /// The travel planner's own answer, not the client's guess from edges: a node two or more walks away is listed
+    /// when a legal route joins it to the character's node, and a node whose only route crosses a locked,
+    /// undiscovered or run-less instanced place is not. Empty when the returned map is not the one the character
+    /// stands on, because travel from it cannot be planned.
+    /// </remarks>
+    public IReadOnlyList<string> ReachableNodeIds { get; init; } = [];
+
+    /// <summary>
+    /// Gets the refusal travel would answer with, keyed by node id, for the nodes on <see cref="Map"/> that are
+    /// visible but not reachable.
+    /// </summary>
+    /// <remarks>
+    /// The wording is the sentence <c>TravelToNode</c> itself refuses with, so a disabled travel control can explain
+    /// itself without a second copy of the passage rules in the client.
+    /// </remarks>
+    public IReadOnlyDictionary<string, string> UnreachableReasons { get; init; } =
+        new Dictionary<string, string>(StringComparer.Ordinal);
+
     /// <summary>Gets summaries for every active map.</summary>
     public IReadOnlyList<MapSummaryDto> AvailableMaps { get; init; } = [];
 }
 
 /// <summary>
 /// Handles <see cref="GetMapGraphHubCommand"/> by resolving the character's current map,
-/// loading the graph from <see cref="IMapGraphRepository"/>, and removing hidden nodes and
-/// edges unless the character has unlocked the referenced location.
+/// loading the graph from <see cref="IMapGraphRepository"/>, removing hidden nodes and
+/// edges unless the character has unlocked the referenced location, and asking the travel
+/// planner which of the visible nodes the character can actually walk to.
 /// </summary>
 public class GetMapGraphHubCommandHandler
     : IRequestHandler<GetMapGraphHubCommand, GetMapGraphHubResult>
@@ -46,22 +72,30 @@ public class GetMapGraphHubCommandHandler
     private readonly IMapGraphRepository _mapRepo;
     private readonly ICharacterRepository _characterRepo;
     private readonly ICharacterUnlockedLocationRepository _unlockedRepo;
+    private readonly IZoneLocationRepository _locationRepo;
+    private readonly IZoneInstanceService _instances;
     private readonly ILogger<GetMapGraphHubCommandHandler> _logger;
 
     /// <summary>Initializes a new instance of <see cref="GetMapGraphHubCommandHandler"/>.</summary>
     /// <param name="mapRepo">Map graph repository.</param>
     /// <param name="characterRepo">Character repository.</param>
     /// <param name="unlockedRepo">Character discovery repository.</param>
+    /// <param name="locationRepo">Zone-location catalog, read for the instanced flag on a node's location.</param>
+    /// <param name="instances">Instance-run service, asked whether the character holds a run at a room.</param>
     /// <param name="logger">Logger for diagnostic output.</param>
     public GetMapGraphHubCommandHandler(
         IMapGraphRepository mapRepo,
         ICharacterRepository characterRepo,
         ICharacterUnlockedLocationRepository unlockedRepo,
+        IZoneLocationRepository locationRepo,
+        IZoneInstanceService instances,
         ILogger<GetMapGraphHubCommandHandler> logger)
     {
         _mapRepo = mapRepo;
         _characterRepo = characterRepo;
         _unlockedRepo = unlockedRepo;
+        _locationRepo = locationRepo;
+        _instances = instances;
         _logger = logger;
     }
 
@@ -157,16 +191,40 @@ public class GetMapGraphHubCommandHandler
                 visibleNodeIds.Contains(edge.ToNodeId))
             .ToList();
 
+        // Reachability is the travel planner's own answer, computed here so the map and the walk cannot disagree about
+        // which nodes are open. It is only meaningful on the board the character actually stands on: a board they are
+        // browsing reports its entry node as `currentNodeId`, while travel from it would start at the character's real
+        // position, which this graph does not describe.
+        var standsOnReturnedMap = string.IsNullOrWhiteSpace(character.CurrentMapId) ||
+            string.Equals(character.CurrentMapId, graph.Id, StringComparison.OrdinalIgnoreCase);
+
+        var originNode = string.IsNullOrWhiteSpace(currentNodeId)
+            ? null
+            : graph.Nodes.FirstOrDefault(node =>
+                string.Equals(node.Id, currentNodeId, StringComparison.OrdinalIgnoreCase));
+
+        var reachability = standsOnReturnedMap && originNode is not null
+            ? await new TravelRoutePlanner(
+                    _mapRepo,
+                    _locationRepo,
+                    _instances,
+                    unlockedSlugs,
+                    request.CharacterId)
+                .ReachabilityAsync(graph, originNode, cancellationToken)
+            : TravelReachability.None;
+
         var summaries = (await _mapRepo.GetMapsAsync(cancellationToken))
             .Select(ToSummary)
             .ToList();
 
         _logger.LogDebug(
-            "Returning map {MapId} for character {CharacterIdPrefix}: {NodeCount} nodes, {EdgeCount} edges",
+            "Returning map {MapId} for character {CharacterIdPrefix}: {NodeCount} nodes, {EdgeCount} edges, " +
+            "{ReachableCount} reachable",
             graph.Id,
             request.CharacterId.ToString()[..8],
             visibleNodes.Count,
-            visibleEdges.Count);
+            visibleEdges.Count,
+            reachability.ReachableNodeIds.Count);
 
         return new GetMapGraphHubResult
         {
@@ -181,6 +239,8 @@ public class GetMapGraphHubCommandHandler
                 landedNodes.Select(ToNodeDto).ToList(),
                 visibleEdges.Select(ToEdgeDto).ToList()),
             CurrentNodeId = currentNodeId,
+            ReachableNodeIds = reachability.ReachableNodeIds,
+            UnreachableReasons = reachability.UnreachableReasons,
             AvailableMaps = summaries,
         };
     }
