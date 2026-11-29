@@ -492,11 +492,18 @@ export interface QuestLogReceivedPayload {
 	available?: AvailableQuest[] | null;
 }
 
+/** An item stack the server granted when a quest was turned in. */
+export interface QuestItemReward {
+	itemRef: string;
+	quantity: number;
+}
+
 export interface QuestTurnedInPayload {
 	characterId?: string;
 	slug: string;
 	goldReward: number;
 	xpReward: number;
+	rewards?: QuestItemReward[] | null;
 	quests?: QuestLogEntry[] | null;
 }
 

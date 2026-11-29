@@ -708,6 +708,27 @@ public class EfCoreQuestRepositoryTests
     }
 
     [Fact]
+    public async Task GetBySlugAsync_MapsOnlyTheItemRewardRowsOfTheSeededGatheringQuest()
+    {
+        // Turn-in pays these rows into the character's bag. The gold and xp rows in the same collection restate the
+        // stats the turn-in already pays, so projecting them as items would pay the reward twice.
+        await using var db = CreateDbContext();
+        await QuestsSeeder.SeedAsync(db);
+        var repo = new EfCoreQuestRepository(db, NullLogger<EfCoreQuestRepository>.Instance);
+
+        var gathering = await repo.GetBySlugAsync("gather-mushrooms");
+
+        gathering.Should().NotBeNull();
+        gathering!.RewardItems.Should().ContainSingle()
+            .Which.Should().BeEquivalentTo(new RealmEngine.Shared.Models.QuestItemReward("health-potion", 3));
+        gathering.GoldReward.Should().Be(15);
+        gathering.XpReward.Should().Be(75);
+
+        var tutorial = await repo.GetBySlugAsync("first-steps");
+        tutorial!.RewardItems.Should().BeEmpty("it authors only xp and gold rows");
+    }
+
+    [Fact]
     public async Task GetBySlugAsync_QuestWithoutObjectives_KeepsEmptyObjectivesAndNoRewards()
     {
         await using var db = CreateDbContext();

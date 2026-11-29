@@ -2553,8 +2553,8 @@ public class GameHub : Hub
     }
 
     /// <summary>
-    /// Turns in a completed quest, grants its gold/experience rewards through the existing commands,
-    /// and broadcasts <c>QuestTurnedIn</c>.
+    /// Turns in a completed quest, grants its gold/experience rewards through the existing commands, announces the
+    /// item rewards the handler already wrote into the bag, and broadcasts <c>QuestTurnedIn</c>.
     /// </summary>
     /// <param name="slug">Quest slug.</param>
     public async Task TurnInQuest(string slug)
@@ -2642,12 +2642,20 @@ public class GameHub : Hub
             result.Slug,
             result.GoldReward,
             result.XpReward,
+            result.Rewards,
             result.Quests,
         });
 
+        // The handler writes the item rewards straight into the bag the shell reads, so the turn-in is also what
+        // refreshes it: without this snapshot the potions would sit on the server until the next inventory event.
+        if (result.Rewards.Count > 0)
+        {
+            await TrySendInventorySnapshotAsync(characterId);
+        }
+
         _logger.LogInformation(
-            "Character {CharacterId} turned in quest '{Slug}' (+{Gold} gold, +{Xp} xp)",
-            characterId, result.Slug, result.GoldReward, result.XpReward);
+            "Character {CharacterId} turned in quest '{Slug}' (+{Gold} gold, +{Xp} xp, +{ItemStacks} item stack(s))",
+            characterId, result.Slug, result.GoldReward, result.XpReward, result.Rewards.Count);
     }
 
     /// <summary>

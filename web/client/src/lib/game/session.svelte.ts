@@ -1262,8 +1262,13 @@ export class GameSession {
 				gold: payload.goldReward,
 				xp: payload.xpReward
 			};
+			const rewards = payload.rewards ?? [];
+			const items =
+				rewards.length > 0
+					? ` You also receive ${rewards.map((reward) => `${reward.quantity} × ${reward.itemRef}`).join(', ')}.`
+					: '';
 			this.addSystemMessage(
-				`Quest complete: ${payload.slug} (+${payload.goldReward} gold, +${payload.xpReward} XP).`
+				`Quest complete: ${payload.slug} (+${payload.goldReward} gold, +${payload.xpReward} XP).${items}`
 			);
 		});
 

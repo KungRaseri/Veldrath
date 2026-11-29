@@ -2,6 +2,7 @@ using MediatR;
 using Microsoft.Extensions.Logging;
 using RealmEngine.Shared.Abstractions;
 using Veldrath.Server.Data.Repositories;
+using Veldrath.Server.Features.Characters;
 
 namespace Veldrath.Server.Features.Quest;
 
@@ -64,9 +65,17 @@ public record TurnInQuestHubResult
     /// <summary>Gets the experience reward to grant.</summary>
     public int XpReward { get; init; }
 
+    /// <summary>Gets the item stacks the turn-in granted, in the order the catalog authored them.</summary>
+    public IReadOnlyList<QuestItemRewardDto> Rewards { get; init; } = [];
+
     /// <summary>Gets the journal after the change.</summary>
     public IReadOnlyList<QuestLogEntryDto> Quests { get; init; } = [];
 }
+
+/// <summary>One item stack a quest turn-in granted.</summary>
+/// <param name="ItemRef">Bare item slug the character's bag is keyed by.</param>
+/// <param name="Quantity">Copies granted.</param>
+public record QuestItemRewardDto(string ItemRef, int Quantity);
 
 /// <summary>Hub command that advances objectives from a game event.</summary>
 /// <param name="CharacterId">Character whose journal to update.</param>
@@ -238,11 +247,20 @@ public class AbandonQuestHubCommandHandler(
 }
 
 /// <summary>
-/// Handles <see cref="TurnInQuestHubCommand"/> by marking a completed quest as turned in and returning
-/// the rewards for the hub to grant through the existing gold/experience commands.
+/// Handles <see cref="TurnInQuestHubCommand"/> by marking a completed quest as turned in, granting its item
+/// rewards into the character's bag, and returning the rewards for the hub to grant through the existing
+/// gold/experience commands.
 /// </summary>
+/// <remarks>
+/// Gold and experience are paid by the hub from the journal entry, which the accept handler copied from the catalog's
+/// <c>stats</c>. The item rewards are read from the catalog row at turn-in rather than baked into the journal, so a
+/// quest accepted before this path existed still pays its items — and a catalog miss only costs the items, never the
+/// turn-in itself. Only <c>rewards.items</c> rows of type <c>item</c> are granted; the gold and xp rows in the same
+/// collection restate the stats the hub already pays, and reputation is not paid by any runtime path.
+/// </remarks>
 public class TurnInQuestHubCommandHandler(
     ICharacterRepository characterRepo,
+    IQuestRepository questRepository,
     ILogger<TurnInQuestHubCommandHandler> logger)
     : IRequestHandler<TurnInQuestHubCommand, TurnInQuestHubResult>
 {
@@ -285,16 +303,28 @@ public class TurnInQuestHubCommandHandler(
                 ErrorMessage = "Not every objective is complete yet.",
             };
 
+        var rewards = await LoadRewardItemsAsync(entry.Slug);
+
+        // The bag is the store the client reads (CharacterBag), so the items go in the same write as the journal:
+        // a turn-in either pays everything and completes the quest, or writes neither.
+        var bag = CharacterBag.Read(character.InventoryBlob);
+        foreach (var reward in rewards)
+            CharacterBag.Add(bag, reward.ItemRef, reward.Quantity);
+
         journal[index] = entry with { Status = CharacterQuestEntry.StatusCompleted };
         character.QuestBlob = QuestJournal.Serialize(journal);
+        if (rewards.Count > 0)
+            character.InventoryBlob = CharacterBag.Serialize(bag);
+
         await characterRepo.UpdateAsync(character, cancellationToken);
 
         logger.LogInformation(
-            "Character {CharacterId} turned in quest '{Slug}' (+{Gold} gold, +{Xp} xp)",
+            "Character {CharacterId} turned in quest '{Slug}' (+{Gold} gold, +{Xp} xp, +{ItemStacks} item stack(s))",
             character.Id,
             entry.Slug,
             entry.GoldReward,
-            entry.XpReward);
+            entry.XpReward,
+            rewards.Count);
 
         return new TurnInQuestHubResult
         {
@@ -302,8 +332,48 @@ public class TurnInQuestHubCommandHandler(
             Slug = entry.Slug,
             GoldReward = entry.GoldReward,
             XpReward = entry.XpReward,
+            Rewards = rewards.Select(reward => new QuestItemRewardDto(reward.ItemRef, reward.Quantity)).ToList(),
             Quests = QuestProjection.ToDtos(journal),
         };
+    }
+
+    /// <summary>
+    /// Reads the item rewards the catalog authored for a quest.
+    /// </summary>
+    /// <remarks>
+    /// Best-effort by design: the journal already carries the gold and experience, so a catalog that is down (or a
+    /// quest that has since been retired) must not block the turn-in. It costs the item rewards and says so in the
+    /// log; failing the command instead would strand a completed quest in the journal.
+    /// </remarks>
+    /// <param name="slug">Quest slug from the journal entry.</param>
+    /// <returns>The item stacks to grant, empty when the catalog cannot be read.</returns>
+    private async Task<IReadOnlyList<RealmEngine.Shared.Models.QuestItemReward>> LoadRewardItemsAsync(string slug)
+    {
+        RealmEngine.Shared.Models.Quest? quest;
+        try
+        {
+            quest = await questRepository.GetBySlugAsync(slug);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                ex,
+                "Failed to load quest '{Slug}' from the catalog; the turn-in grants no item reward.",
+                slug);
+            return [];
+        }
+
+        if (quest is null)
+        {
+            logger.LogWarning(
+                "Quest '{Slug}' is no longer in the catalog; the turn-in grants no item reward.",
+                slug);
+            return [];
+        }
+
+        return quest.RewardItems
+            .Where(reward => !string.IsNullOrWhiteSpace(reward.ItemRef) && reward.Quantity > 0)
+            .ToList();
     }
 }
 
