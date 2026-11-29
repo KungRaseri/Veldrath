@@ -7,7 +7,13 @@
 	import NodeInspector from '#lib/foundry/NodeInspector.svelte';
 	import { moveNode as moveNodeTo, tidyLayout, type CanvasCell } from '#lib/foundry/map-canvas';
 	import { connectNodes, deleteEdge, patchEdge, reciprocalOf } from '#lib/foundry/map-edges';
-	import { addNode, deleteBlockedReason, deleteNode, NODE_TYPES } from '#lib/foundry/map-nodes';
+	import {
+		addNode,
+		deleteBlockedReason,
+		deleteNode,
+		NODE_TYPES,
+		setEntryNode
+	} from '#lib/foundry/map-nodes';
 	import {
 		issueLabel,
 		issuesByNode,
@@ -114,9 +120,18 @@
 		notice = null;
 	}
 
-	/** Map-level fields are structural too: a new entry node changes what arrival means. */
+	/**
+	 * Map-level fields are structural too: a new entry node changes what arrival means.
+	 *
+	 * The entry is a role the chosen node plays, so picking one rewrites the id and that node's flag in one
+	 * history step — undo and redo have to put both back, or the draft would point at an unflagged node.
+	 */
 	function patchGraph(patch: Partial<MapGraphDto>): void {
-		remember({ ...draft, ...patch });
+		remember(
+			'entryNodeId' in patch
+				? setEntryNode({ ...draft, ...patch }, patch.entryNodeId ?? null)
+				: { ...draft, ...patch }
+		);
 	}
 
 	function patchNode(id: string, patch: Partial<MapNodeDto>): void {

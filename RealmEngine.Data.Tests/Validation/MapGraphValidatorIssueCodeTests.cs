@@ -233,20 +233,28 @@ public class MapGraphValidatorIssueCodeTests
     }
 
     [Fact]
-    public void Validate_ReportsAnEntryPointNodeThatIsNotFlaggedAsEntry()
+    public void Validate_LeavesAStructuralEntryPointUnflaggedWhenTheEntryMovesToALocation()
     {
-        // Arrange — the node is the map entry but its IsEntryPoint flag is false
+        // Arrange — the entry is a role a node plays, so pointing the map at a location leaves the arrival hub
+        // in place with its kind and no flag. Nothing about that is a defect: `EntryNodeId` names one node, and
+        // that node is the only one that has to carry IsEntryPoint.
         var nodes = new List<MapNodeEntry>
         {
-            Node("entry", MapNodeType.EntryPoint, isEntry: false),
+            Node("hub", MapNodeType.EntryPoint, isEntry: false),
+            Node("market", MapNodeType.Location, isEntry: true, refId: "market"),
+            Node("exit", MapNodeType.ZoneExit, isExit: true, targetMapId: "zone:other", targetNodeId: "entry"),
+        };
+        var edges = new List<MapEdgeEntry>
+        {
+            Edge("market", "hub", MapDirection.North),
+            Edge("hub", "exit", MapDirection.East),
         };
 
         // Act
-        var result = MapGraphValidator.Validate(Graph(nodes, []));
+        var result = MapGraphValidator.Validate(Graph(nodes, edges, entryNodeId: "market"));
 
-        // Assert
-        Codes(result).Should().Contain("entry_flag_missing");
-        Codes(result).Should().Contain("entry_flag_mismatch");
+        // Assert — neither the kind-only entry rule nor the wrong-kind warning may appear.
+        result.Issues.Should().BeEmpty();
     }
 
     // ── Entry node ──────────────────────────────────────────────────────────
@@ -272,20 +280,103 @@ public class MapGraphValidatorIssueCodeTests
     }
 
     [Fact]
-    public void Validate_WarnsWhenTheEntryNodeHasTheWrongNodeType()
+    public void Validate_AcceptsAVisibleLocationAsTheEntryNode()
     {
-        // Arrange — flagged as an entry point but typed as a Location
+        // Arrange — the regression this rule was removed for: a zone board's entry is the location a character
+        // arrives on. It keeps its kind and its catalog reference; only IsEntryPoint says it is the entry, and
+        // the kind is not what the validator reads.
         var nodes = new List<MapNodeEntry>
         {
-            Node("entry", MapNodeType.Location, isEntry: true),
+            Node("market", MapNodeType.Location, isEntry: true, refId: "market"),
+            Node("exit", MapNodeType.ZoneExit, isExit: true, targetMapId: "zone:other", targetNodeId: "entry"),
+        };
+        var edges = new List<MapEdgeEntry> { Edge("market", "exit", MapDirection.North) };
+
+        // Act
+        var result = MapGraphValidator.Validate(
+            Graph(nodes, edges, entryNodeId: "market"),
+            knownLocationSlugs: new HashSet<string> { "market" });
+
+        // Assert
+        result.Issues.Should().BeEmpty("a Location is a valid board entry; the entry is a role, not a kind");
+    }
+
+    [Fact]
+    public void Validate_AcceptsAHiddenLocationAsTheEntryNode()
+    {
+        // Arrange — Crestfall's tutorial entry is hidden: a character is placed there and never walks in, so
+        // the entry role must not depend on the node being visible to other players.
+        var nodes = new List<MapNodeEntry>
+        {
+            Node("camp", MapNodeType.Location, isEntry: true, isHidden: true, refId: "first-light-camp"),
+            Node("square", MapNodeType.Location, refId: "crestfall-square"),
+            Node("exit", MapNodeType.ZoneExit, isExit: true, targetMapId: "zone:other", targetNodeId: "entry"),
+        };
+        var edges = new List<MapEdgeEntry>
+        {
+            Edge("camp", "square", MapDirection.South),
+            Edge("square", "exit", MapDirection.North),
+            Edge("exit", "square", MapDirection.South),
         };
 
         // Act
-        var result = MapGraphValidator.Validate(Graph(nodes, []));
+        var result = MapGraphValidator.Validate(
+            Graph(nodes, edges, entryNodeId: "camp"),
+            knownLocationSlugs: new HashSet<string> { "first-light-camp", "crestfall-square" });
 
         // Assert
-        result.Issues.Should().Contain(issue => issue.Code == "entry_type_mismatch" &&
-                                               issue.Severity == MapGraphValidationSeverity.Warning);
+        result.Issues.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Validate_RejectsAnEntryNodeTheMapNamesButDidNotFlag()
+    {
+        // Arrange — the map points at the location, but the flag is missing. That is the defect the rule keeps:
+        // a retained placeholder is fine, an arrival that carries no role is not.
+        var nodes = new List<MapNodeEntry>
+        {
+            Node("market", MapNodeType.Location, isEntry: false, refId: "market"),
+            Node("exit", MapNodeType.ZoneExit, isExit: true, targetMapId: "zone:other", targetNodeId: "entry"),
+        };
+        var edges = new List<MapEdgeEntry> { Edge("market", "exit", MapDirection.North) };
+
+        // Act
+        var result = MapGraphValidator.Validate(
+            Graph(nodes, edges, entryNodeId: "market"),
+            knownLocationSlugs: new HashSet<string> { "market" });
+
+        // Assert
+        var issue = result.Issues.Should()
+            .ContainSingle(issue => issue.Code == "entry_flag_mismatch").Subject;
+
+        issue.Severity.Should().Be(MapGraphValidationSeverity.Error);
+        issue.NodeId.Should().Be("market");
+    }
+
+    [Fact]
+    public void Validate_AcceptsAFlaggedEntryPointKindNodeAsTheEntry()
+    {
+        // Arrange — a region board keeps its structural EntryPoint hub as the arrival, and that shape stays
+        // valid: both kinds serve the role, and only the flag is required.
+        var nodes = new List<MapNodeEntry>
+        {
+            Node("entry", MapNodeType.EntryPoint, isEntry: true),
+            Node("marker", MapNodeType.Zone, refId: "crestfall"),
+            Node("exit", MapNodeType.RegionExit, isExit: true, targetMapId: "region:other", targetNodeId: "entry"),
+        };
+        var edges = new List<MapEdgeEntry>
+        {
+            Edge("entry", "marker", MapDirection.North),
+            Edge("marker", "exit", MapDirection.East),
+        };
+
+        // Act
+        var result = MapGraphValidator.Validate(
+            Graph(nodes, edges, mapType: MapType.Region),
+            knownZoneSlugs: new HashSet<string> { "crestfall" });
+
+        // Assert
+        result.Issues.Should().BeEmpty();
     }
 
     // ── Edges ───────────────────────────────────────────────────────────────
