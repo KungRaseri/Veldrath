@@ -80,6 +80,22 @@ public class MapGraphValidatorIssueCodeTests
     private static string[] Codes(MapGraphValidationResult result) =>
         [.. result.Issues.Select(issue => issue.Code)];
 
+    private static IReadOnlyDictionary<string, IReadOnlySet<string>> KnownKeys(params (string Type, string Slug)[] keys)
+    {
+        var byType = new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (type, slug) in keys)
+        {
+            var slugs = byType.TryGetValue(type, out var existing)
+                ? new HashSet<string>(existing)
+                : new HashSet<string>();
+
+            slugs.Add(slug);
+            byType[type] = slugs;
+        }
+
+        return byType;
+    }
+
     // ── Map metadata ────────────────────────────────────────────────────────
 
     [Theory]
@@ -476,6 +492,157 @@ public class MapGraphValidatorIssueCodeTests
 
         // Assert
         Codes(result).Should().NotContain("unlock_key_missing");
+    }
+
+    [Fact]
+    public void ValidateWorld_WarnsAboutAGateKeyThatNamesNoContent()
+    {
+        // Arrange — the gate names a quest slug that content does not define. Whether the door can ever open
+        // is a fact about the content, so the map on its own cannot report it: the caller supplies the slugs.
+        var nodes = new List<MapNodeEntry>
+        {
+            Node("entry", MapNodeType.EntryPoint, isEntry: true),
+            Node("vault", MapNodeType.Location, isHidden: true, unlockType: "quest", unlockKey: "relic-chamber"),
+        };
+
+        // Act
+        var result = MapGraphValidator.ValidateWorld(
+            [Graph(nodes, [Edge("entry", "vault", MapDirection.North)])],
+            knownUnlockKeys: KnownKeys(("quest", "some-other-quest")));
+
+        // Assert
+        var issue = result.Issues.Should()
+            .ContainSingle(i => i.Code == "unlock_key_unknown").Subject;
+
+        issue.Severity.Should().Be(MapGraphValidationSeverity.Warning);
+        issue.MapId.Should().Be("zone:test");
+        issue.NodeId.Should().Be("vault");
+        issue.Message.Should().Contain("relic-chamber").And.Contain("quest");
+        result.IsValid.Should().BeTrue();
+    }
+
+    [Fact]
+    public void ValidateWorld_AcceptsAGateKeyThatNamesRealContent()
+    {
+        // Arrange
+        var nodes = new List<MapNodeEntry>
+        {
+            Node("entry", MapNodeType.EntryPoint, isEntry: true),
+            Node("vault", MapNodeType.Location, isHidden: true, unlockType: "quest", unlockKey: "relic-chamber"),
+        };
+
+        // Act
+        var result = MapGraphValidator.ValidateWorld(
+            [Graph(nodes, [Edge("entry", "vault", MapDirection.North)])],
+            knownUnlockKeys: KnownKeys(("quest", "relic-chamber")));
+
+        // Assert
+        Codes(result).Should().NotContain("unlock_key_unknown");
+        result.IsValid.Should().BeTrue();
+    }
+
+    [Fact]
+    public void ValidateWorld_ResolvesAKeyOnlyWithinItsOwnUnlockType()
+    {
+        // Arrange — the seeded world has gates named after the room they guard, so `relic-chamber` is also a
+        // location slug. Accepting it here would bless exactly the gates that are broken.
+        var nodes = new List<MapNodeEntry>
+        {
+            Node("entry", MapNodeType.EntryPoint, isEntry: true),
+            Node("vault", MapNodeType.Location, isHidden: true, unlockType: "quest", unlockKey: "relic-chamber"),
+        };
+
+        // Act
+        var result = MapGraphValidator.ValidateWorld(
+            [Graph(nodes, [Edge("entry", "vault", MapDirection.North)])],
+            knownUnlockKeys: KnownKeys(("quest", "some-other-quest"), ("location", "relic-chamber")));
+
+        // Assert
+        Codes(result).Should().Contain("unlock_key_unknown");
+    }
+
+    [Fact]
+    public void ValidateWorld_SkipsUnlockTypesTheCallerDidNotSupply()
+    {
+        // Arrange — a caller that loaded quests but not achievements must not have every achievement gate
+        // reported as broken: an empty set would mean "no achievements exist", which it never does.
+        var nodes = new List<MapNodeEntry>
+        {
+            Node("entry", MapNodeType.EntryPoint, isEntry: true),
+            Node("peak", MapNodeType.Location, isHidden: true, unlockType: "achievement", unlockKey: "storm-watch-peak"),
+        };
+
+        // Act
+        var result = MapGraphValidator.ValidateWorld(
+            [Graph(nodes, [Edge("entry", "peak", MapDirection.North)])],
+            knownUnlockKeys: KnownKeys(("quest", "some-other-quest")));
+
+        // Assert
+        Codes(result).Should().NotContain("unlock_key_unknown");
+    }
+
+    [Fact]
+    public void ValidateWorld_LeavesSkillCheckGatesAloneEvenWithTheirTypeSupplied()
+    {
+        // Arrange — a skill-check gate carries its gate in DiscoverThreshold, not in a content key. Its UnlockKey
+        // names a skill, so resolving it against a content catalogue would report every skill gate as broken;
+        // the type is supplied here precisely so a missing guard cannot hide behind "the caller skipped it".
+        var nodes = new List<MapNodeEntry>
+        {
+            Node("entry", MapNodeType.EntryPoint, isEntry: true),
+            Node("obscured", MapNodeType.Location, isHidden: true, unlockType: "skill_check_passive", unlockKey: "perception"),
+        };
+
+        // Act
+        var result = MapGraphValidator.ValidateWorld(
+            [Graph(nodes, [Edge("entry", "obscured", MapDirection.North)])],
+            knownUnlockKeys: KnownKeys(("skill_check_passive", "some-other-skill"), ("quest", "relic-chamber")));
+
+        // Assert
+        Codes(result).Should().NotContain("unlock_key_unknown");
+        Codes(result).Should().NotContain("unlock_key_missing");
+        result.IsValid.Should().BeTrue();
+    }
+
+    [Fact]
+    public void ValidateWorld_ReportsABlankGateKeyAsMissingNotUnknown()
+    {
+        // Arrange — a key-based gate with no key is a different defect: nothing was authored yet, so the content
+        // catalogue has nothing to say about it. The error must survive the content check unchanged.
+        var nodes = new List<MapNodeEntry>
+        {
+            Node("entry", MapNodeType.EntryPoint, isEntry: true),
+            Node("vault", MapNodeType.Location, isHidden: true, unlockType: "quest", unlockKey: " "),
+        };
+
+        // Act
+        var result = MapGraphValidator.ValidateWorld(
+            [Graph(nodes, [Edge("entry", "vault", MapDirection.North)])],
+            knownUnlockKeys: KnownKeys(("quest", "relic-chamber")));
+
+        // Assert
+        var missing = result.Issues.Should()
+            .ContainSingle(issue => issue.Code == "unlock_key_missing").Subject;
+        missing.Severity.Should().Be(MapGraphValidationSeverity.Error);
+        Codes(result).Should().NotContain("unlock_key_unknown");
+        result.IsValid.Should().BeFalse();
+    }
+
+    [Fact]
+    public void ValidateWorld_DoesNotResolveUnlockKeysWithoutTheContentSets()
+    {
+        // Arrange
+        var nodes = new List<MapNodeEntry>
+        {
+            Node("entry", MapNodeType.EntryPoint, isEntry: true),
+            Node("vault", MapNodeType.Location, isHidden: true, unlockType: "quest", unlockKey: "relic-chamber"),
+        };
+
+        // Act
+        var result = MapGraphValidator.ValidateWorld([Graph(nodes, [Edge("entry", "vault", MapDirection.North)])]);
+
+        // Assert
+        Codes(result).Should().NotContain("unlock_key_unknown");
     }
 
     // ── Ways out ────────────────────────────────────────────────────────────

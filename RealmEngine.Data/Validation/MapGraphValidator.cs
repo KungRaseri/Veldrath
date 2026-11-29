@@ -202,6 +202,11 @@ public static class MapGraphValidator
     /// Optional set of maps that are in the game. Only those are checked for a way in: a draft nobody links to
     /// yet is the normal state of a map being written.
     /// </param>
+    /// <param name="knownUnlockKeys">
+    /// Optional unlock type to slugs map naming the content that exists (quests, items, achievements). Types
+    /// left out are not checked, so a caller can verify the families it knows about without implying that a
+    /// family it never loaded is empty.
+    /// </param>
     /// <returns>A validation result containing errors and warnings for the whole world.</returns>
     public static MapGraphValidationResult ValidateWorld(
         IReadOnlyList<MapGraph> maps,
@@ -210,7 +215,8 @@ public static class MapGraphValidator
         IReadOnlySet<string>? knownLocationSlugs = null,
         IReadOnlySet<string>? dungeonZoneSlugs = null,
         IReadOnlyDictionary<string, string>? locationZones = null,
-        IReadOnlySet<string>? liveMapIds = null)
+        IReadOnlySet<string>? liveMapIds = null,
+        IReadOnlyDictionary<string, IReadOnlySet<string>>? knownUnlockKeys = null)
     {
         var issues = new List<MapGraphValidationIssue>();
         var knownMapIds = maps.Select(m => m.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -238,6 +244,8 @@ public static class MapGraphValidator
                     ? issue with { Severity = MapGraphValidationSeverity.Error }
                     : issue);
             }
+
+            ValidateUnlockKeys(map, knownUnlockKeys, issues);
 
             // A zone map is the picture of its zone: a location node must reference a location of *this* zone,
             // and every location of the zone should be on the map. The first is an error because the node
@@ -606,6 +614,64 @@ public static class MapGraphValidator
     /// <returns><see langword="true"/> when the node is a region board's zone marker.</returns>
     private static bool IsRegionBoardMarker(MapGraph map, MapNodeEntry node) =>
         map.MapType == MapType.Region && node.NodeType == MapNodeType.Zone;
+
+    /// <summary>
+    /// Reports a content-gated node whose key does not name content of the type it is gated on.
+    /// </summary>
+    /// <remarks>
+    /// The key is resolved against its own unlock type and never against slugs of other kinds: the seeded world
+    /// has gates named after the room they guard (`relic-chamber`, `deepest-chamber` are locations), so a check
+    /// that accepted any slug anywhere would pass exactly the gates that are broken. Reported as a warning, not
+    /// an error: a gate may be authored before the content that satisfies it, and the Foundry write path
+    /// validates drafts. What makes an unresolvable key a build failure is the ratchet over shipped content,
+    /// which compares the unresolved set against the list of gates known to be unauthored.
+    /// </remarks>
+    private static void ValidateUnlockKeys(
+        MapGraph map,
+        IReadOnlyDictionary<string, IReadOnlySet<string>>? knownUnlockKeys,
+        ICollection<MapGraphValidationIssue> issues)
+    {
+        if (knownUnlockKeys is null)
+        {
+            return;
+        }
+
+        // Rebuilt rather than used directly: both the type and the slug are matched case-insensitively, and a
+        // caller's dictionary may be case-sensitive or list the same type twice under different casing.
+        var knownByType = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (unlockType, slugs) in knownUnlockKeys)
+        {
+            if (!knownByType.TryGetValue(unlockType, out var known))
+            {
+                known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                knownByType[unlockType] = known;
+            }
+
+            known.UnionWith(slugs);
+        }
+
+        foreach (var node in map.Nodes)
+        {
+            if (string.IsNullOrWhiteSpace(node.UnlockType) ||
+                string.IsNullOrWhiteSpace(node.UnlockKey) ||
+                !KeyBasedUnlockTypes.Contains(node.UnlockType))
+            {
+                continue;
+            }
+
+            if (!knownByType.TryGetValue(node.UnlockType, out var knownSlugs) || knownSlugs.Contains(node.UnlockKey))
+            {
+                continue;
+            }
+
+            AddWarning(
+                issues,
+                "unlock_key_unknown",
+                $"Node '{node.Id}' is gated by '{node.UnlockType}' key '{node.UnlockKey}', but no {node.UnlockType} with that slug exists.",
+                map.Id,
+                node.Id);
+        }
+    }
 
     private static void AddError(
         ICollection<MapGraphValidationIssue> issues,

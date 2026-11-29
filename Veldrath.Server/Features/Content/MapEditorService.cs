@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using RealmEngine.Core.Features.Achievements.Services;
 using RealmEngine.Data.Persistence;
 using RealmEngine.Data.Validation;
 using RealmEngine.Shared.Models;
@@ -341,13 +342,18 @@ public class MapEditorService(ContentDbContext db, ILogger<MapEditorService> log
     /// <summary>The catalog the world rules read, loaded once so a pass over many maps loads it once.</summary>
     /// <param name="Maps">Every authored map, with its nodes and edges.</param>
     /// <param name="Locations">Every zone location, which is how a node's reference is resolved.</param>
+    /// <param name="UnlockKeys">
+    /// The content that can satisfy a gate, by unlock type: seeded quests and items, and the achievements the
+    /// game declares in code.
+    /// </param>
     private sealed record MapWorld(
         IReadOnlyList<MapEntity> Maps,
-        IReadOnlyList<RealmEngine.Data.Entities.ZoneLocation> Locations);
+        IReadOnlyList<RealmEngine.Data.Entities.ZoneLocation> Locations,
+        IReadOnlyDictionary<string, IReadOnlySet<string>> UnlockKeys);
 
     /// <summary>Loads the whole catalog the world rules need.</summary>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>The maps, each with its nodes and edges, and every zone location.</returns>
+    /// <returns>The maps, each with its nodes and edges, every zone location, and the slugs a gate may name.</returns>
     private async Task<MapWorld> LoadWorldAsync(CancellationToken cancellationToken)
     {
         var maps = await db.Maps
@@ -358,7 +364,16 @@ public class MapEditorService(ContentDbContext db, ILogger<MapEditorService> log
 
         var locations = await db.ZoneLocations.AsNoTracking().ToListAsync(cancellationToken);
 
-        return new MapWorld(maps, locations);
+        var unlockKeys = new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["quest"] = (await db.Quests.AsNoTracking().Select(quest => quest.Slug).ToListAsync(cancellationToken))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase),
+            ["item"] = (await db.Items.AsNoTracking().Select(item => item.Slug).ToListAsync(cancellationToken))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase),
+            ["achievement"] = AchievementService.KnownIds,
+        };
+
+        return new MapWorld(maps, locations, unlockKeys);
     }
 
     /// <summary>Validates the candidate as part of the world snapshot it is given.</summary>
@@ -422,7 +437,8 @@ public class MapEditorService(ContentDbContext db, ILogger<MapEditorService> log
             knownLocationSlugs: locationSlugs.ToHashSet(StringComparer.OrdinalIgnoreCase),
             dungeonZoneSlugs: dungeonZoneSlugs,
             locationZones: locationZones,
-            liveMapIds: liveMapIds);
+            liveMapIds: liveMapIds,
+            knownUnlockKeys: world.UnlockKeys);
 
         return result.Issues
             .Where(issue =>

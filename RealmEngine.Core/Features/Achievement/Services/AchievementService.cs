@@ -11,6 +11,15 @@ namespace RealmEngine.Core.Features.Achievements.Services;
 /// </summary>
 public class AchievementService
 {
+    /// <summary>
+    /// The ids of every achievement the game defines. Achievements are declared in code rather than seeded, so
+    /// this catalogue is the only record of what an <c>achievement</c> content gate can name; a key outside it
+    /// gates on something no player can ever earn.
+    /// </summary>
+    public static IReadOnlySet<string> KnownIds { get; } = InitializeAchievements()
+        .Select(achievement => achievement.Id)
+        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
     private readonly ISaveGameService _saveGameService;
     private readonly List<Achievement> _allAchievements;
     private readonly ILogger<AchievementService> _logger;
@@ -137,7 +146,11 @@ public class AchievementService
         };
     }
 
-    private List<Achievement> InitializeAchievements()
+    /// <summary>
+    /// Builds the achievement catalogue. Returns fresh instances every call: <see cref="Achievement.IsUnlocked"/>
+    /// is per-save state, so a service instance must not share them with <see cref="KnownIds"/>.
+    /// </summary>
+    private static List<Achievement> InitializeAchievements()
     {
         return new List<Achievement>
         {

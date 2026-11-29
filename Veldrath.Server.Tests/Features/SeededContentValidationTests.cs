@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using RealmEngine.Core.Features.Achievements.Services;
 using RealmEngine.Data.Entities;
 using RealmEngine.Data.Persistence;
 using RealmEngine.Data.Validation;
@@ -235,6 +236,63 @@ public class SeededContentValidationTests
             .ToList();
 
         errors.Should().BeEmpty("the seeded world must load: every dungeon escapable and every room reachable");
+    }
+
+    [Fact]
+    public async Task The_seeded_world_gates_only_on_content_that_exists()
+    {
+        // A node gated on a key the content does not define is a door nobody can ever open. Nine of the seeded
+        // gates name a skill check (four active, five passive), which the check itself satisfies; the other ten
+        // name content a player has to earn — seven quests, one item, two achievements — and those are listed
+        // below. Achievements are code-declared, so their catalogue is the achievement set rather than a table.
+        // The list is a ratchet: authoring the content that satisfies a gate makes the gate resolvable, the
+        // reported set shrinks, and this test fails until the author deletes the line — which is the only way a
+        // gate stops being phantom. A new phantom gate fails for the same reason, one line short.
+        await using var probe = new SeededContentProbe();
+        await using var content = await probe.CreateContextAsync();
+
+        var maps = await content.Maps
+            .Include(map => map.Nodes)
+            .AsNoTracking()
+            .ToListAsync();
+
+        var knownUnlockKeys = new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["quest"] = (await content.Quests.AsNoTracking().Select(quest => quest.Slug).ToListAsync())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase),
+            ["item"] = (await content.Items.AsNoTracking().Select(item => item.Slug).ToListAsync())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase),
+            ["achievement"] = AchievementService.KnownIds,
+        };
+
+        var result = MapGraphValidator.ValidateWorld(maps.Select(ToGraph).ToList(), knownUnlockKeys: knownUnlockKeys);
+
+        var nodesById = maps
+            .SelectMany(map => map.Nodes)
+            .ToDictionary(node => node.Id, StringComparer.OrdinalIgnoreCase);
+
+        var unresolved = result.Issues
+            .Where(issue => issue.Code == "unlock_key_unknown")
+            .Select(issue => nodesById[issue.NodeId!])
+            .Select(node => $"{node.UnlockType}:{node.UnlockKey}")
+            .Order(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        unresolved.Should().Equal(
+            new[]
+            {
+                "achievement:dev-achieve",
+                "achievement:storm-watch-peak",
+                "item:skeleton-key",
+                "quest:ash-shrine",
+                "quest:collapsed-vault",
+                "quest:deepest-chamber",
+                "quest:dev-quest",
+                "quest:kaldreks-heart",
+                "quest:relic-chamber",
+                "quest:tidelocked-vault",
+            },
+            "authoring the content for one of these gates must delete its line here");
     }
 
     [Fact]
