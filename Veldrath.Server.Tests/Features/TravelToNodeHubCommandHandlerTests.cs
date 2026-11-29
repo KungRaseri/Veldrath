@@ -886,6 +886,70 @@ public class TravelToNodeHubCommandHandlerTests
     }
 
     [Fact]
+    public async Task Handle_Refuses_A_Hidden_Exit_Door_As_A_Destination()
+    {
+        var (handler, _, characterRepo, _, _, _, _, _) = MakeHandler(exitDoorHidden: true);
+
+        // The road to the Droveway is a hidden door gated behind a quest the character has not finished. Its own
+        // gate has to be consulted *as the destination*: the passage rule exempts the requested node and the arrival
+        // is judged on the node the crossing lands on, so a door judged only at the far side would be entered.
+        var result = await handler.Handle(
+            new TravelToNodeHubCommand(CharacterId, ZoneMapId, ExitNodeId),
+            CancellationToken.None);
+
+        result.Success.Should().BeFalse("a hidden door is not a destination the character has discovered");
+        result.ErrorMessage.Should().Contain("Road to The Droveway", "the refusal names the door");
+        result.ErrorMessage.Should().Contain("is locked behind quest 'sealed-passage'");
+        result.Path.Should().BeEmpty();
+
+        characterRepo.Verify(r => r.UpdateMapPositionAsync(
+            It.IsAny<Guid>(),
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<string?>(),
+            It.IsAny<string?>(),
+            It.IsAny<CancellationToken>()), Times.Never, "a refused crossing must not move the character");
+    }
+
+    [Fact]
+    public async Task Handle_Still_Crosses_A_Visible_Exit_Door_As_A_Destination()
+    {
+        var (handler, mapRepo, characterRepo, _, _, zoneRepo, _, _) = MakeHandler();
+
+        mapRepo.Setup(r => r.GetMapAsync(TargetZoneMapId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DrovewayGraph(withRoadBack: false));
+        zoneRepo.Setup(r => r.GetByIdAsync("the-droveway"))
+            .ReturnsAsync(new Zone
+            {
+                Id = "the-droveway",
+                Name = "The Droveway",
+                RegionId = "varenmark",
+                Type = ZoneType.Wilderness,
+            });
+
+        // Nothing but visibility separates this from the refusal above: a visible door is still a crossing, and with
+        // no road back it lands on the door's declared target.
+        var result = await handler.Handle(
+            new TravelToNodeHubCommand(CharacterId, ZoneMapId, ExitNodeId),
+            CancellationToken.None);
+
+        result.Success.Should().BeTrue(result.ErrorMessage);
+        result.MapChanged.Should().BeTrue();
+        result.MapId.Should().Be(TargetZoneMapId);
+        result.NodeId.Should().Be(TargetEntryNodeId);
+        result.ArrivalNodeId.Should().Be(TargetEntryNodeId);
+        result.EdgeLocationSlug.Should().BeNull();
+
+        characterRepo.Verify(r => r.UpdateMapPositionAsync(
+            CharacterId,
+            TargetZoneMapId,
+            TargetEntryNodeId,
+            "the-droveway",
+            null,
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
     public async Task Handle_Lands_On_The_Region_Node_When_The_Traveller_Enters_A_Region()
     {
         var (handler, mapRepo, characterRepo, _, _, _, _, _) = MakeHandler();
@@ -929,7 +993,8 @@ public class TravelToNodeHubCommandHandlerTests
         Mock<IEnemyRepository> EnemyRepo) MakeHandler(
         Action<CharacterEntity>? configure = null,
         FakeEnemyInstanceStore? enemyStore = null,
-        Action<Mock<Veldrath.Server.Features.Zones.IZoneInstanceService>>? configureInstances = null)
+        Action<Mock<Veldrath.Server.Features.Zones.IZoneInstanceService>>? configureInstances = null,
+        bool exitDoorHidden = false)
     {
         var character = new CharacterEntity
         {
@@ -951,7 +1016,7 @@ public class TravelToNodeHubCommandHandlerTests
         var enemyRepo = new Mock<IEnemyRepository>();
 
         mapRepo.Setup(r => r.GetMapAsync(ZoneMapId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(ZoneGraph());
+            .ReturnsAsync(ZoneGraph(exitDoorHidden));
         mapRepo.Setup(r => r.GetOutgoingEdgesAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
@@ -1056,7 +1121,7 @@ public class TravelToNodeHubCommandHandlerTests
         return (handler, mapRepo, characterRepo, unlockedRepo, sessionRepo, zoneRepo, locationRepo, enemyRepo);
     }
 
-    private static MapGraph ZoneGraph() =>
+    private static MapGraph ZoneGraph(bool exitDoorHidden = false) =>
         new(
             ZoneMapId,
             MapType.Zone,
@@ -1095,8 +1160,11 @@ public class TravelToNodeHubCommandHandlerTests
                     isExitPoint: true,
                     targetMapId: TargetZoneMapId,
                     targetNodeId: TargetEntryNodeId,
+                    isHidden: exitDoorHidden,
                     layoutX: 10,
-                    layoutY: 2),
+                    layoutY: 2,
+                    unlockType: exitDoorHidden ? "quest" : null,
+                    unlockKey: exitDoorHidden ? "sealed-passage" : null),
                 Node(
                     MireExitNodeId,
                     MapNodeType.ZoneExit,
