@@ -221,7 +221,9 @@ public class AccountProvisioningServiceTests : IDisposable
 
         await JwtClaimsEnrichment.EnrichAsync(context);
 
-        context.Result?.Failure.Should().NotBeNull();
+        context.Result.Should().NotBeNull("a token without a GUID subject must not be accepted");
+        context.Result!.Failure!.Message.Should()
+            .Be("Account identifier claim is missing or is not a GUID.");
     }
 
     [Fact]
@@ -246,7 +248,9 @@ public class AccountProvisioningServiceTests : IDisposable
 
         await JwtClaimsEnrichment.EnrichAsync(context);
 
-        context.Result?.Failure.Should().NotBeNull("a pre-enriched token for a banned account must be refused");
+        context.Result.Should().NotBeNull("a pre-enriched token for a banned account must be refused");
+        context.Result!.Failure!.Message.Should()
+            .Be("This account is not permitted to use the API.", "the API must not echo the moderation note");
         ((ClaimsIdentity)principal.Identity!).HasClaim(ClaimTypes.Role, Roles.Admin).Should().BeTrue(
             "the token's own claims are left as they were");
     }
