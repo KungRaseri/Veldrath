@@ -70,6 +70,29 @@ public sealed class ZoneLocationValidator : ContentValidator<ZoneLocation>
             index++;
         }
 
+        // A location carries the same gate fields a map node does, and the seeded world hides eleven locations behind
+        // them — the same phantom keys that gate their nodes. Resolution is the map-node rule, shared through
+        // UnlockKeyCatalogue: the key is checked against content of its own type only, an unlock type the caller did
+        // not supply is left alone, and a skill check (which keeps its gate in DiscoverThreshold) is never resolved.
+        //
+        // This is a warning, and today it is genuinely interim: the grant hook still opens a hidden location when the
+        // cleared room's slug equals its UnlockKey (EfCoreZoneInstanceService), so a key naming a room rather than a
+        // quest opens the door in play while the content that the gate type promises is still unwritten. The warning
+        // says what is true — no quest/item/achievement with that slug exists — and the seeded ratchet is what turns
+        // the shipped instance of it into a build failure.
+        var unlockType = entity.Traits?.UnlockType;
+        var unlockKey = entity.Traits?.UnlockKey;
+
+        if (catalog.UnlockKeys.IsUnknown(unlockType, unlockKey))
+        {
+            AddWarning(
+                issues,
+                ContentRules.UnlockKeyUnknown,
+                $"Location '{entity.Slug}' is gated by '{unlockType}' key '{unlockKey}', but no {unlockType} with that slug exists.",
+                entity.Slug,
+                "traits.unlockKey");
+        }
+
         return issues;
     }
 }

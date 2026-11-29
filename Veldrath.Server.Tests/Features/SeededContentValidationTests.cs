@@ -296,6 +296,59 @@ public class SeededContentValidationTests
     }
 
     [Fact]
+    public async Task The_seeded_locations_gate_only_on_content_that_exists()
+    {
+        // The same ten phantom keys gate the locations behind those nodes: ZoneLocation.Traits carries the same
+        // UnlockType/UnlockKey pair, an unvalidated surface until now, and eleven seeded locations are hidden behind
+        // it. Ten are gated on content a player has to earn (seven quests, one item, two achievements); the eleventh
+        // is a skill check whose key (`perception`) is not content at all and must never be resolved.
+        //
+        // Interim, and stated rather than blessed: the grant hook still opens a hidden location when the cleared
+        // room's slug equals its UnlockKey (EfCoreZoneInstanceService), so these keys do open their doors today —
+        // through the room they name rather than the quest they claim. What is missing is the content the gate type
+        // promises, which is the follow-up card, so a warning and not an error is the right severity here.
+        //
+        // The list is a ratchet in both directions: authoring the content that satisfies one of these gates makes it
+        // resolve, the reported set shrinks, and this test fails until the line is deleted; a new unresolved gate
+        // fails because it is one line longer.
+        await using var probe = new SeededContentProbe();
+        await using var content = await probe.CreateContextAsync();
+
+        // Achievements are declared in code rather than seeded, so they are handed in explicitly. Leaving them out
+        // would not make the check stricter — it would skip every achievement gate, which is how
+        // achievement:storm-watch-peak stayed invisible one surface up.
+        var catalog = await ContentReferenceCatalog.LoadAsync(content, AchievementService.KnownIds);
+
+        var unresolved = new List<string>();
+        foreach (var location in await content.ZoneLocations.AsNoTracking().ToListAsync())
+        {
+            var warnings = new ZoneLocationValidator().Validate(location, catalog).Warnings;
+            if (warnings.Any(issue => issue.Rule == ContentRules.UnlockKeyUnknown))
+            {
+                unresolved.Add($"{location.Traits.UnlockType}:{location.Traits.UnlockKey}");
+            }
+        }
+
+        unresolved.Sort(StringComparer.OrdinalIgnoreCase);
+
+        unresolved.Should().Equal(
+            new[]
+            {
+                "achievement:dev-achieve",
+                "achievement:storm-watch-peak",
+                "item:skeleton-key",
+                "quest:ash-shrine",
+                "quest:collapsed-vault",
+                "quest:deepest-chamber",
+                "quest:dev-quest",
+                "quest:kaldreks-heart",
+                "quest:relic-chamber",
+                "quest:tidelocked-vault",
+            },
+            "authoring the content for one of these location gates must delete its line here");
+    }
+
+    [Fact]
     public async Task The_validators_run_over_seeded_content_without_throwing()
     {
         // The CI guard and the write path both call this library in a request path; a rule that throws would turn a

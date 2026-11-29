@@ -1,4 +1,5 @@
 using System.Text.Json;
+using RealmEngine.Core.Features.Achievements.Services;
 using RealmEngine.Data.Content;
 using RealmEngine.Data.Persistence;
 using RealmEngine.Data.Validation.Content;
@@ -95,7 +96,7 @@ public class ContentWriteService(ContentDbContext db)
             }
         }
 
-        var catalog = await ContentReferenceCatalog.LoadAsync(db, ct);
+        var catalog = await ContentReferenceCatalog.LoadAsync(db, AchievementService.KnownIds, ct);
         var result = ContentEntityTypes.Validate(resolver, incoming, db.Model, catalog);
         if (!result.IsValid)
         {

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using RealmEngine.Core.Features.Achievements.Services;
 using RealmEngine.Data.Content;
 using RealmEngine.Data.Entities;
 using RealmEngine.Data.Persistence;
@@ -79,7 +80,7 @@ public static class ContentWriteEndpoints
             return Results.NotFound(new { error = $"No {type} with slug '{slug}'." });
         }
 
-        var catalog = await ContentReferenceCatalog.LoadAsync(db, ct);
+        var catalog = await ContentReferenceCatalog.LoadAsync(db, AchievementService.KnownIds, ct);
         var result = ContentEntityTypes.Validate(resolver, entity, db.Model, catalog);
         return Results.Ok(ValidationResponse.For(entity, result));
     }
@@ -118,7 +119,7 @@ public static class ContentWriteEndpoints
         // The route owns the slug: validating a rename would report issues for an entity that cannot exist.
         incoming.Slug = slug;
 
-        var catalog = await ContentReferenceCatalog.LoadAsync(db, ct);
+        var catalog = await ContentReferenceCatalog.LoadAsync(db, AchievementService.KnownIds, ct);
         var result = ContentEntityTypes.Validate(resolver, incoming, db.Model, catalog);
         return Results.Ok(ValidationResponse.For(incoming, result));
     }
@@ -161,7 +162,7 @@ public static class ContentWriteEndpoints
             return Results.Conflict(new { error = $"A {type} with slug '{incoming.Slug}' already exists." });
         }
 
-        var catalog = await ContentReferenceCatalog.LoadAsync(db, ct);
+        var catalog = await ContentReferenceCatalog.LoadAsync(db, AchievementService.KnownIds, ct);
         var result = ContentEntityTypes.Validate(resolver, incoming, db.Model, catalog);
         if (!result.IsValid)
         {
@@ -239,7 +240,7 @@ public static class ContentWriteEndpoints
             return Results.BadRequest(new { error = "The slug is immutable; send the same slug or create a new entity." });
         }
 
-        var catalog = await ContentReferenceCatalog.LoadAsync(db, ct);
+        var catalog = await ContentReferenceCatalog.LoadAsync(db, AchievementService.KnownIds, ct);
         var result = ContentEntityTypes.Validate(resolver, incoming, db.Model, catalog);
         if (!result.IsValid)
         {

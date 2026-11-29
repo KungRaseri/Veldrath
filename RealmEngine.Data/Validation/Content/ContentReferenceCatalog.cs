@@ -64,17 +64,51 @@ public sealed partial class ContentReferenceCatalog
         new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
+    /// Gets the content that satisfies a gate, by unlock type — the quest, item and achievement slugs a
+    /// <c>ZoneLocation.Traits.UnlockKey</c> may name.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="UnlockKeyCatalogue.None"/> when the caller supplied no catalogue, which leaves every gate unchecked.
+    /// Unlike the other sets on this type, absent does not mean empty: quests and items are read from the content
+    /// database, but achievements are declared in code and this library cannot see them, so a caller that knows them
+    /// supplies them and a caller that does not leaves the family out rather than claiming it is empty.
+    /// </remarks>
+    public UnlockKeyCatalogue UnlockKeys { get; init; } = UnlockKeyCatalogue.None;
+
+    /// <summary>
     /// Loads the catalog from the content catalog database.
     /// </summary>
     /// <remarks>
     /// One set per family a reference rule resolves against. Families no rule points at are deliberately absent: loading
-    /// one would add a query to every validation — the write path's included — for a set nothing reads.
+    /// one would add a query to every validation — the write path's included — for a set nothing reads. Achievement
+    /// gates are not resolved here because achievements live in code, not in this database; see the overload.
     /// </remarks>
     /// <param name="db">Content context to read.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A catalog describing every slug currently stored.</returns>
+    public static Task<ContentReferenceCatalog> LoadAsync(
+        ContentDbContext db,
+        CancellationToken cancellationToken = default) =>
+        LoadAsync(db, knownAchievements: null, cancellationToken);
+
+    /// <summary>
+    /// Loads the catalog from the content catalog database, resolving <c>achievement</c> gates against the ids the
+    /// game declares in code.
+    /// </summary>
+    /// <remarks>
+    /// Achievements are the one gate family the content database cannot answer: they are declared in code, so a
+    /// caller that can reach that declaration passes it in and a caller that cannot leaves
+    /// <c>["achievement"]</c> out — an unchecked family, never an empty one.
+    /// </remarks>
+    /// <param name="db">Content context to read.</param>
+    /// <param name="knownAchievements">
+    /// Every achievement id the game defines, or null to leave achievement gates unchecked.
+    /// </param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A catalog describing every slug currently stored.</returns>
     public static async Task<ContentReferenceCatalog> LoadAsync(
         ContentDbContext db,
+        IReadOnlySet<string>? knownAchievements,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(db);
@@ -87,10 +121,25 @@ public sealed partial class ContentReferenceCatalog
             })
             .ToListAsync(cancellationToken);
 
+        var items = Slugs(await db.Items.AsNoTracking().Select(i => i.Slug).ToListAsync(cancellationToken));
+        var quests = Slugs(await db.Quests.AsNoTracking().Select(q => q.Slug).ToListAsync(cancellationToken));
+
+        // Quest and item slugs come from the rows above; achievements only when the caller could see them.
+        var unlockKeys = new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["quest"] = quests,
+            ["item"] = items,
+        };
+
+        if (knownAchievements is not null)
+        {
+            unlockKeys["achievement"] = knownAchievements;
+        }
+
         return new ContentReferenceCatalog
         {
             Archetypes = Slugs(await db.ActorArchetypes.AsNoTracking().Select(a => a.Slug).ToListAsync(cancellationToken)),
-            Items = Slugs(await db.Items.AsNoTracking().Select(i => i.Slug).ToListAsync(cancellationToken)),
+            Items = items,
             Materials = Slugs(await db.Materials.AsNoTracking().Select(m => m.Slug).ToListAsync(cancellationToken)),
             Locations = Slugs(await db.ZoneLocations.AsNoTracking().Select(l => l.Slug).ToListAsync(cancellationToken)),
             Powers = Slugs(await db.Powers.AsNoTracking().Select(p => p.Slug).ToListAsync(cancellationToken)),
@@ -100,7 +149,8 @@ public sealed partial class ContentReferenceCatalog
             Skills = Slugs(await db.Skills.AsNoTracking().Select(s => s.Slug).ToListAsync(cancellationToken)),
             Organizations = Slugs(await db.Organizations.AsNoTracking().Select(o => o.Slug).ToListAsync(cancellationToken)),
             Dialogues = Slugs(await db.Dialogues.AsNoTracking().Select(d => d.Slug).ToListAsync(cancellationToken)),
-            Quests = Slugs(await db.Quests.AsNoTracking().Select(q => q.Slug).ToListAsync(cancellationToken)),
+            Quests = quests,
+            UnlockKeys = UnlockKeyCatalogue.From(unlockKeys),
             NodeIdsByMap = maps.ToDictionary(
                 map => map.Id,
                 map => (IReadOnlySet<string>)map.NodeIds.ToHashSet(StringComparer.OrdinalIgnoreCase),
