@@ -214,7 +214,9 @@ public class SeededMapGraphTravelTests
     /// The two halves matter for different reasons. The refusal cross-check is what makes the disabled travel button
     /// trustworthy: the client shows the map's sentence, so the map's sentence has to be the one travel would answer
     /// with. The multi-hop half is the card itself — before this, a node two walks away read as unreachable and the
-    /// walk that the server already planned could never be asked for from the client.
+    /// walk that the server already planned could never be asked for from the client. Both directions are asserted:
+    /// a node the map refuses is refused by the walk, and every node the map offers is walked in one request, so the
+    /// panel can neither hide a legal destination nor show a button the server rejects.
     /// </remarks>
     [Fact]
     public async Task The_map_agrees_with_the_walk_on_the_seeded_graph()
@@ -230,6 +232,7 @@ public class SeededMapGraphTravelTests
 
         var multiHopWalks = new List<string>();
         var refusalsChecked = new List<string>();
+        var offeredWalks = new List<string>();
 
         foreach (var board in boards)
         {
@@ -292,6 +295,23 @@ public class SeededMapGraphTravelTests
                 refusalsChecked.Add($"{board.Id}: {reason}");
                 travel.PlaceAt(board.Id, origin);
             }
+
+            // The other direction, which would be the worse failure of the two: every node the map offers has to be
+            // walked in one request, or the panel shows a button that the server then rejects.
+            foreach (var nodeId in graph.ReachableNodeIds.OrderBy(id => id, StringComparer.Ordinal))
+            {
+                var offered = await travel.Travel(nodeId);
+
+                offered.Success.Should().BeTrue(
+                    "{0}: the map offered '{1}', so the walk has to accept it — {2}",
+                    board.Id,
+                    nodeId,
+                    offered.ErrorMessage);
+                offered.Path.Should().OnlyHaveUniqueItems("a route never revisits a node");
+
+                travel.PlaceAt(board.Id, origin);
+                offeredWalks.Add($"{board.Id}: {nodeId}");
+            }
         }
 
         foreach (var walk in multiHopWalks.Take(6))
@@ -301,12 +321,15 @@ public class SeededMapGraphTravelTests
             _output.WriteLine($"Map refusal, matched by the walk: {refusal}");
 
         _output.WriteLine(
-            $"{boards.Count} zone boards: {multiHopWalks.Count} multi-hop walks, {refusalsChecked.Count} refusals cross-checked");
+            $"{boards.Count} zone boards: {multiHopWalks.Count} multi-hop walks, " +
+            $"{refusalsChecked.Count} refusals cross-checked, {offeredWalks.Count} map-offered nodes walked");
 
         multiHopWalks.Should().NotBeEmpty(
             "the seeded world has to hold a destination two or more walks away that the map offers");
         refusalsChecked.Should().NotBeEmpty(
             "the seeded world has to hold a node the map refuses, or the cross-check proves nothing");
+        offeredWalks.Should().NotBeEmpty(
+            "the seeded world has to hold nodes the map offers, or the walkable direction proves nothing");
     }
 
     /// <summary>Shortest edge distance from <paramref name="origin"/> over the visible graph the map returned.</summary>

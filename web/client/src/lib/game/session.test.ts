@@ -1263,6 +1263,47 @@ describe('GameSession map', () => {
 		expect(session.chat.map((line) => line.message)).toContain('Route: gate → market → woods');
 	});
 
+	it('names the arrival of a cross-board route from the board it landed on', async () => {
+		const session = await connected();
+		session.map = map();
+
+		// The walk crosses into a zone board: the last path entry is a node of the *new* board, which the map the
+		// session held before the walk cannot name. Answering the re-read as the server would proves the line is
+		// built after it, not before.
+		const arrival = 'zone:grey-cup:location:crossroads';
+		const invoke = hub.invoke.bind(hub);
+		hub.invoke = async (method: string, ...args: unknown[]) => {
+			const result = await invoke(method, ...args);
+			if (method === 'GetMapGraph') {
+				hub.emit('MapGraphReceived', {
+					success: true,
+					map: map({
+						id: 'map-2',
+						name: 'Grey Cup Road',
+						entryNodeId: arrival,
+						nodes: [node(arrival, { displayName: 'Grey Cup' }), node('crossroads')]
+					}),
+					currentNodeId: arrival
+				});
+			}
+			return result;
+		};
+
+		hub.emit('NodeTraveled', {
+			success: true,
+			mapChanged: true,
+			mapId: 'map-2',
+			nodeId: arrival,
+			message: 'Travelled to Grey Cup Road.',
+			path: ['gate', 'market', arrival]
+		});
+		await flush();
+
+		const route = session.chat.find((line) => line.message.startsWith('Route: '));
+		expect(route?.message).toBe('Route: gate → market → Grey Cup');
+		expect(route?.message).not.toContain(arrival);
+	});
+
 	it('names the location by its slug when the result has no message', async () => {
 		const session = await connected();
 

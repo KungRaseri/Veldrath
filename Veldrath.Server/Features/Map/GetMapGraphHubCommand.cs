@@ -34,8 +34,8 @@ public record GetMapGraphHubResult
     public string? CurrentNodeId { get; init; }
 
     /// <summary>
-    /// Gets the ids of the nodes on <see cref="Map"/> a travel request from <see cref="CurrentNodeId"/> can actually
-    /// arrive at.
+    /// Gets the ids of the other nodes on <see cref="Map"/> a travel request from <see cref="CurrentNodeId"/> can
+    /// actually arrive at. The node the character stands on is not listed: the walk starts there.
     /// </summary>
     /// <remarks>
     /// The travel planner's own answer, not the client's guess from edges: a node two or more walks away is listed

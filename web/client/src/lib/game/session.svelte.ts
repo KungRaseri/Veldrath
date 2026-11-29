@@ -1506,16 +1506,6 @@ export class GameSession {
 		this.message = payload.message ?? null;
 		if (payload.message) this.addSystemMessage(payload.message);
 
-		// The server walked a route — one edge or several — and says which nodes it used. Say it back, so a multi-hop
-		// journey is legible instead of the character simply appearing somewhere else.
-		const route = payload.path ?? [];
-		if (route.length > 2) {
-			const names = route.map(
-				(nodeId) => this.map?.nodes.find((node) => node.id === nodeId)?.displayName ?? nodeId
-			);
-			this.addSystemMessage(`Route: ${names.join(' → ')}`);
-		}
-
 		// An advisory level gate, worded by the server. Arriving somewhere that sets none clears the banner.
 		this.levelWarning = payload.levelWarning ?? null;
 		this.instanceId = payload.zoneInstanceId ?? null;
@@ -1559,6 +1549,17 @@ export class GameSession {
 		// Reachability is the server's answer and it moves with the character, so the board is re-read after every walk
 		// — not only when the walk changed boards — or the panel keeps offering the previous node's routes.
 		await this.requestMapGraph(payload.mapId ?? null);
+
+		// The server walked a route — one edge or several — and says which nodes it used. Say it back, so a multi-hop
+		// journey is legible instead of the character simply appearing somewhere else. Named after the re-read: a
+		// cross-board arrival is a node of the *new* board, which the map the client held before this walk cannot name.
+		const route = payload.path ?? [];
+		if (route.length > 2) {
+			const names = route.map(
+				(nodeId) => this.map?.nodes.find((node) => node.id === nodeId)?.displayName ?? nodeId
+			);
+			this.addSystemMessage(`Route: ${names.join(' → ')}`);
+		}
 	}
 
 	/** Clears the turn-in toast once the player has seen it. */

@@ -3,7 +3,7 @@ kind: work-item
 date: 2026-11-29
 area: web
 card: t_201ac328
-pr: null
+pr: 364
 title: Travel reachability comes from the server, so the map can offer a multi-hop walk
 ---
 
@@ -31,7 +31,17 @@ walks away read as unreachable to a player even though the server would have wal
   button. `adjacentNodeIds` survives only for the one-step "Routes" shortcut strip, which really is adjacency.
 - The board is re-read after *every* walk, not only a cross-board one: reachability is a function of where the
   character stands, so a stale set would offer the previous node's routes.
-- `NodeTraveled.path` is announced in the chat log for any route longer than one edge ("Route: A → B → C").
+- `NodeTraveled.path` is announced in the chat log for any route longer than one edge ("Route: A → B → C"), named
+  *after* that re-read so a cross-board arrival resolves against the board it landed on instead of printing an id.
+
+## Known asymmetry (deliberate, carded scope)
+
+Reachability is only computed for the board the character stands on. A node on a *browsed* board (the map browser
+shows other boards) is therefore not in `ReachableNodeIds` and the client disables it as "Path unavailable", even
+though `TravelToNodeHubCommand` would route to it from the character's real position. Scanning every board on every
+map read would put the whole world's graph through the planner for a panel nobody may open; other boards stay
+enterable through their doors. Out of this card's current-board acceptance; named in the PR body so it is a known
+edge rather than a silent one.
 
 ## Evidence
 
