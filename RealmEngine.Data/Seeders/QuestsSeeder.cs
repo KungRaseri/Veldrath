@@ -20,6 +20,56 @@ public static class QuestsSeeder
 
     private static Quest[] GetAllQuests(DateTimeOffset now) =>
     [
+            // Tutorial quest. Auto-accepted on first login by PrepareTutorialHubCommand, which reads the slug from
+            // Tutorial:TutorialQuestSlug; the character is placed at the camp and this quest is the walk into town.
+            // No combat objective on purpose: the tutorial ends before the player has a weapon, so the one step is a
+            // visit — `visit:crestfall-square` is advanced by NavigateToLocation, which needs no equipment at all.
+            new Quest
+            {
+                Slug         = "first-steps",
+                TypeKey      = "story",
+                DisplayName  = "First Steps",
+                RarityWeight = 100,
+                MinLevel     = 1,
+                IsActive     = true,
+                Version      = 1,
+                UpdatedAt    = now,
+                Stats = new QuestStats
+                {
+                    XpReward   = 50,
+                    GoldReward = 10,
+                },
+                Traits = new QuestTraits
+                {
+                    Repeatable            = false,
+                    MainStory             = true,
+                    Timed                 = false,
+                    GroupQuest            = false,
+                    HiddenUntilDiscovered = false,
+                },
+                Objectives = new QuestObjectives
+                {
+                    Items =
+                    [
+                        new QuestObjective
+                        {
+                            Type        = "visit",
+                            Target      = "crestfall-square",
+                            Quantity    = 1,
+                            Description = "Follow the road down from the camp and stand in the Crestfall square.",
+                        },
+                    ],
+                },
+                Rewards = new QuestRewards
+                {
+                    Items =
+                    [
+                        new QuestReward { Type = "xp",   Amount = 50 },
+                        new QuestReward { Type = "gold", Amount = 10 },
+                    ],
+                },
+            },
+
             // Combat quest
             new Quest
             {

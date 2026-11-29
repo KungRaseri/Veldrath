@@ -21,6 +21,7 @@ public static class ZoneLocationsConnectionSeeder
     {
         var crestfallLocationSlugs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
+            "first-light-camp",
             "crestfall-square",
             "aurelian-market",
             "hearthbound-inn",
@@ -40,6 +41,19 @@ public static class ZoneLocationsConnectionSeeder
 
     private static ZoneLocationConnection[] GetCrestfallConnections() =>
     [
+        // ── Tutorial staging (one-way) ────────────────────────────────────────
+
+        // first-light-camp → crestfall-square
+        // One way on purpose: the camp is where a character wakes and the road out of it is walked once. A return road
+        // would make the tutorial staging point a permanent piece of Crestfall's walk graph, which is exactly what
+        // hiding the location is meant to avoid.
+        new ZoneLocationConnection
+        {
+            FromLocationSlug = "first-light-camp",
+            ToLocationSlug   = "crestfall-square",
+            ConnectionType   = "walk",
+        },
+
         // ── Intra-zone walks (bidirectional) ──────────────────────────────────
 
         // crestfall-square ↔ aurelian-market

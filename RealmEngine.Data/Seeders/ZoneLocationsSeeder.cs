@@ -129,6 +129,23 @@ public static class ZoneLocationsSeeder
 
             // â”€â”€ Varenmark region â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
+            // first-light-camp (staging point, L0) — where a new character wakes up
+            // Not a settlement and not a stop on anyone's commute: nothing spawns here and no one lives here. It is the
+            // last rise before the town gate, which is why it belongs to `crestfall` rather than a zone of its own.
+            // `IsHidden` is the whole point of the row: a hidden location is visible to a character only while they are
+            // standing on it (`GetMapGraphHubCommand` returns the current node and unlocked locations), so staging the
+            // player here is what makes the camp appear and walking on is what makes it disappear — no per-character
+            // flag and no extra column. `IsTutorialStart` is the marker `PrepareTutorialHubCommand` places a new
+            // character on, and `SafeRespawn` is warranted because it is where that character stands at level 1.
+            new ZoneLocation
+            {
+                Slug = "first-light-camp",     DisplayName = "First Light Camp",
+                ZoneId = "crestfall",          TypeKey = "locations",
+                RarityWeight = 100, IsActive = true, Version = 1, UpdatedAt = now,
+                Stats  = new() { Size = 1, DangerLevel = 1, Population = 5, MinLevel = 0 },
+                Traits = new() { SafeRespawn = true, IsTutorialStart = true, IsHidden = true },
+            },
+
             // crestfall (Town, L0) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
             new ZoneLocation
             {
