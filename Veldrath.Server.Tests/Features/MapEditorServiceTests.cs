@@ -27,8 +27,9 @@ public class MapEditorServiceTests
                 .UseInMemoryDatabase(Guid.NewGuid().ToString())
                 .Options);
 
-        await MapGraphSeeder.SeedAsync(db);
         await ZoneLocationsSeeder.SeedAsync(db);
+        await ZoneLocationsConnectionSeeder.SeedAsync(db);
+        await MapGraphSeeder.SeedAsync(db);
 
         return (db, new MapEditorService(db, NullLogger<MapEditorService>.Instance));
     }
@@ -53,7 +54,7 @@ public class MapEditorServiceTests
                     false,
                     true,
                     "region:cinderplain",
-                    "region:cinderplain:entry",
+                    "region:cinderplain",
                     false,
                     null,
                     null,
@@ -244,7 +245,7 @@ public class MapEditorServiceTests
         targets.Zones.Should().Contain(option => option.Id == "the-halrow");
         targets.Regions.Should().Contain(option => option.Id == "varenmark");
         targets.Locations.Should().Contain(option => option.Id == "halrow-threshold");
-        targets.Nodes.Should().Contain(option => option.Id == "zone:the-halrow:entry" && option.IsEntryPoint);
+        targets.Nodes.Should().Contain(option => option.Id == "zone:the-halrow:location:halrow-threshold" && option.IsEntryPoint);
     }
 
     [Fact]
@@ -334,7 +335,7 @@ public class MapEditorServiceTests
         var graph = await editor.GetAsync(HalrowMapId, Editor);
 
         graph.Should().NotBeNull();
-        graph!.Nodes.Should().Contain(node => node.Id == "zone:the-halrow:entry");
+        graph!.Nodes.Should().Contain(node => node.Id == "zone:the-halrow:location:halrow-threshold");
         graph.Nodes.Should().Contain(node => node.RefId == "halrow-threshold");
         graph.Edges.Should().NotBeEmpty();
     }

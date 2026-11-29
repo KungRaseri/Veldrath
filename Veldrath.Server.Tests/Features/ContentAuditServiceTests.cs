@@ -79,6 +79,8 @@ public class ContentAuditServiceTests
         public async Task SeedMapGraphAsync()
         {
             await using var context = CreateDbContext();
+            await ZoneLocationsSeeder.SeedAsync(context);
+            await ZoneLocationsConnectionSeeder.SeedAsync(context);
             await MapGraphSeeder.SeedAsync(context);
         }
 
