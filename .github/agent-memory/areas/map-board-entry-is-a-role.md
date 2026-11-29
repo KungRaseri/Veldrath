@@ -3,6 +3,7 @@ kind: area
 date: 2026-11-29
 area: map
 card: t_c0bc8680
+pr: 371
 title: "Map board entry is a role, not a node kind"
 ---
 
@@ -76,6 +77,6 @@ editor now lets the author move the role off it onto a location, leaving the pla
 
 ## Status
 
-Implemented in the PR from branch `wt/t_c0bc8680` (card `t_c0bc8680`), awaiting independent review and required
+Implemented in PR #371 (branch `wt/t_c0bc8680`, card `t_c0bc8680`), awaiting independent review and required
 Forgejo CI. The decision itself is final; this note is the durable record, and it replaces the provisional
 marker the architect's note carried.
