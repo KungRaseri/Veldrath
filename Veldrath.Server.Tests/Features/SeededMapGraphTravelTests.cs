@@ -13,6 +13,7 @@ using Veldrath.Server.Features.Characters.Combat;
 using Veldrath.Server.Features.Map;
 using Veldrath.Server.Features.Zones;
 using Veldrath.Server.Tests.Infrastructure;
+using Xunit.Abstractions;
 using CharacterEntity = Veldrath.Server.Data.Entities.Character;
 
 namespace Veldrath.Server.Tests.Features;
@@ -47,6 +48,12 @@ public class SeededMapGraphTravelTests
     private const string CrestfallRegionDoorId = "zone:crestfall:exit:region:varenmark";
     private const string CrestfallMarkerId = "region:varenmark:zone:crestfall";
     private const string CrestfallSquareNodeId = "zone:crestfall:location:crestfall-square";
+
+    private readonly ITestOutputHelper _output;
+
+    /// <summary>Initializes a new instance of <see cref="SeededMapGraphTravelTests"/>.</summary>
+    /// <param name="output">Test output, where each journey's route is printed as the evidence it walked one.</param>
+    public SeededMapGraphTravelTests(ITestOutputHelper output) => _output = output;
 
     [Fact]
     public async Task Every_zone_door_on_the_seeded_graph_is_walkable_with_no_unlocks()
@@ -116,63 +123,37 @@ public class SeededMapGraphTravelTests
     }
 
     /// <summary>
-    /// The worked example from the card: the Crestfall Square → Road to Varenmark → Varenmark Region → Travel to
-    /// Crestfall → back into town. The return leg must land on the square, because that is the location Crestfall's
-    /// own road toward Varenmark leaves from — not on the camp a character is *placed* at.
+    /// The round trip the edge-location rule was written for, walked in one request: the square's road out of the
+    /// zone, the region board, and back into the town on the road toward the region. Before multi-hop travel the
+    /// return leg needed a placement on the marker beside Crestfall's; the route now crosses the chain itself.
     /// </summary>
-    /// <remarks>
-    /// The region board's zone markers are chained, and an adjacent marker is a whole map change rather than a walk,
-    /// so crossing the chain hop by hop is the multi-hop travel card. This test enters the region exactly as a player
-    /// does, then takes the return hop from the marker standing next to Crestfall's, which is the state that travel
-    /// produces. The legs and their landing nodes are asserted, and the whole sequence is printed as the evidence the
-    /// card asks for.
-    /// </remarks>
     [Fact]
-    public async Task The_crestfall_varenmark_crestfall_round_trip_lands_on_the_road_back_into_the_town()
+    public async Task The_crestfall_varenmark_crestfall_round_trip_walks_the_region_board_in_one_request()
     {
         await using var travel = await SeededTravel.CreateAsync();
 
         travel.PlaceAt(CrestfallMapId, CrestfallSquareNodeId);
 
-        var legs = new List<string>();
+        var result = await travel.TravelTo(VarenmarkMapId, CrestfallMarkerId);
 
-        // Leg 1 — the square's own road out of the zone. A region board is one node, so that node is the landing.
-        var outward = await travel.Travel(CrestfallRegionDoorId);
+        result.Success.Should().BeTrue(result.ErrorMessage);
+        result.MapId.Should().Be(CrestfallMapId, "the marker's crossing is the last hop");
+        result.NodeId.Should().Be(CrestfallSquareNodeId, "the character walks in on the road toward Varenmark");
+        result.LocationSlug.Should().Be("crestfall-square");
+        result.EdgeLocationSlug.Should().Be("crestfall-square");
+        result.ArrivalNodeId.Should().Be("zone:crestfall:location:first-light-camp", "the marker still declares the camp");
+        result.NodeType.Should().Be("Location");
+        result.ZoneId.Should().Be("crestfall");
+        result.RegionId.Should().Be("varenmark");
+        result.MapChanged.Should().BeTrue("the journey left the zone board and came back");
 
-        outward.Success.Should().BeTrue(outward.ErrorMessage);
-        outward.MapId.Should().Be(VarenmarkMapId);
-        outward.NodeId.Should().Be(VarenmarkRegionNodeId, "entering a region lands on the region node");
-        outward.EdgeLocationSlug.Should().BeNull("a region board has no road to resolve");
-        outward.ArrivalNodeId.Should().Be(VarenmarkRegionNodeId);
-        outward.ZoneId.Should().BeNull();
-        outward.RegionId.Should().Be("varenmark");
+        result.Path[0].Should().Be(CrestfallSquareNodeId);
+        result.Path.Should().Contain(CrestfallRegionDoorId);
+        result.Path.Should().Contain(VarenmarkRegionNodeId);
+        result.Path.Should().Contain(CrestfallMarkerId);
+        result.Path[^1].Should().Be(CrestfallSquareNodeId);
 
-        legs.Add($"{CrestfallSquareNodeId} → {CrestfallRegionDoorId} → {outward.NodeId} (no edge location)");
-
-        // Leg 2 — the board's marker next to Crestfall's. Reaching it is the travel the client offers with Crestfall
-        // selected; the marker is a map change, so it is entered from the marker beside it.
-        var neighbour = travel.Maps.Single(map => map.Id == VarenmarkMapId).Edges
-            .Where(edge => edge.IsTraversable && edge.ToNodeId == CrestfallMarkerId)
-            .Select(edge => edge.FromNodeId)
-            .OrderBy(nodeId => nodeId, StringComparer.Ordinal)
-            .First();
-
-        travel.PlaceAt(VarenmarkMapId, neighbour);
-
-        // Leg 3 — into Crestfall. The town's road toward Varenmark leaves from the square, so the square is the road.
-        var homeward = await travel.Travel(CrestfallMarkerId);
-
-        homeward.Success.Should().BeTrue(homeward.ErrorMessage);
-        homeward.MapId.Should().Be(CrestfallMapId);
-        homeward.NodeId.Should().Be(CrestfallSquareNodeId, "the character walks in on the road toward Varenmark");
-        homeward.LocationSlug.Should().Be("crestfall-square");
-        homeward.EdgeLocationSlug.Should().Be("crestfall-square");
-        homeward.ArrivalNodeId.Should().Be("zone:crestfall:location:first-light-camp", "the marker still declares the camp");
-        homeward.NodeType.Should().Be("Location");
-        homeward.ZoneId.Should().Be("crestfall");
-        homeward.RegionId.Should().Be("varenmark");
-
-        legs.Add($"{neighbour} → {CrestfallMarkerId} → {homeward.NodeId} (edge location {homeward.EdgeLocationSlug})");
+        _output.WriteLine($"Round trip route ({result.Path.Count} nodes, {result.Path.Count - 1} hops): {string.Join(" → ", result.Path)}");
 
         travel.Character.CurrentZoneLocationSlug.Should().Be(
             "crestfall-square",
@@ -180,8 +161,47 @@ public class SeededMapGraphTravelTests
         travel.Character.CurrentZoneId.Should().Be("crestfall");
         travel.Character.CurrentMapId.Should().Be(CrestfallMapId);
         travel.Character.CurrentNodeId.Should().Be(CrestfallSquareNodeId);
+    }
 
-        legs.Should().HaveCount(2);
+    /// <summary>
+    /// One request, two boards: the square's road into the region, the region board's marker chain, and the crossing
+    /// the far marker declares. Before multi-hop travel this was a request per marker with a placement between them.
+    /// </summary>
+    [Fact]
+    public async Task One_request_walks_from_the_square_through_the_region_board_into_a_zone_two_markers_away()
+    {
+        await using var travel = await SeededTravel.CreateAsync();
+
+        var region = travel.Maps.Single(map => map.Id == VarenmarkMapId);
+        var markers = region.Nodes
+            .Where(node => node.NodeType == MapNodeType.Zone)
+            .OrderBy(node => node.SortOrder)
+            .ToList();
+
+        markers.Should().HaveCountGreaterThan(2, "the region board has to chain more than two zones for this to be multi-hop");
+        var far = markers[^1];
+
+        travel.PlaceAt(CrestfallMapId, CrestfallSquareNodeId);
+
+        var result = await travel.TravelTo(VarenmarkMapId, far.Id);
+
+        result.Success.Should().BeTrue(result.ErrorMessage);
+        result.MapId.Should().Be(far.TargetMapId, "the marker's own crossing is the last hop");
+        result.MapChanged.Should().BeTrue();
+        result.Path[0].Should().Be(CrestfallSquareNodeId);
+        result.Path.Should().Contain(CrestfallRegionDoorId);
+        result.Path.Should().Contain(VarenmarkRegionNodeId);
+        result.Path.Should().Contain(far.Id);
+        result.Path[^1].Should().Be(result.NodeId);
+        result.Path.Should().HaveCountGreaterThan(3, "the marker is not adjacent to the region node");
+        result.Path.Should().OnlyHaveUniqueItems("a route never revisits a node");
+
+        _output.WriteLine(
+            $"Region chain route ({result.Path.Count} nodes, {result.Path.Count - 1} hops) to {far.Id}: " +
+            string.Join(" → ", result.Path));
+
+        travel.Character.CurrentMapId.Should().Be(result.MapId);
+        travel.Character.CurrentNodeId.Should().Be(result.NodeId);
     }
 
     /// <summary>
@@ -236,8 +256,15 @@ public class SeededMapGraphTravelTests
         /// <param name="nodeId">Node to travel to on the character's current map.</param>
         /// <returns>The handler's result.</returns>
         public Task<TravelToNodeHubResult> Travel(string nodeId) =>
+            TravelTo(Character.CurrentMapId!, nodeId);
+
+        /// <summary>Sends one travel to a node on any board, which is how a journey over more than one board starts.</summary>
+        /// <param name="mapId">Board the node lives on.</param>
+        /// <param name="nodeId">Node to travel to.</param>
+        /// <returns>The handler's result.</returns>
+        public Task<TravelToNodeHubResult> TravelTo(string mapId, string nodeId) =>
             Handler.Handle(
-                new TravelToNodeHubCommand(Character.Id, Character.CurrentMapId!, nodeId),
+                new TravelToNodeHubCommand(Character.Id, mapId, nodeId),
                 CancellationToken.None);
 
         /// <summary>The node the destination map declares for a door when no road applies.</summary>
