@@ -369,6 +369,54 @@ describe('map editor pages', () => {
 		expect(screen.getByRole('button', { name: /Delete node/ })).toBeTruthy();
 	});
 
+	it('reassigns the entry role from the map header, and undo puts the id and the flag back together', async () => {
+		const market = {
+			...mapNode,
+			id: 'zone:the-halrow:location:market',
+			nodeType: 'Location',
+			refId: 'halrow-market',
+			displayName: 'The Market',
+			isEntryPoint: false,
+			sortOrder: 10
+		};
+		const graph = { ...mapGraph, nodes: [mapNode, market] };
+		const { container } = render(MapDetail, page({ canEdit: true, graph, targets: mapTargets }));
+
+		// The hidden input is exactly what the save action posts, so reading it proves the draft that would be
+		// saved rather than a local field the form drops.
+		const posted = () =>
+			JSON.parse(container.querySelector<HTMLInputElement>('input[name="graph"]')!.value) as {
+				entryNodeId: string | null;
+				nodes: { id: string; nodeType: string; isEntryPoint: boolean }[];
+			};
+
+		await fireEvent.change(screen.getByRole('combobox', { name: 'Entry node' }), {
+			target: { value: 'zone:the-halrow:location:market' }
+		});
+
+		const saved = posted();
+		expect(saved.entryNodeId).toBe('zone:the-halrow:location:market');
+		expect(
+			saved.nodes.find((node) => node.id === 'zone:the-halrow:location:market')?.isEntryPoint
+		).toBe(true);
+
+		// The placeholder keeps its kind and its place on the map; only the role moved.
+		const placeholder = saved.nodes.find((node) => node.id === 'zone:the-halrow:entry');
+		expect(placeholder?.isEntryPoint).toBe(false);
+		expect(placeholder?.nodeType).toBe('EntryPoint');
+
+		await fireEvent.click(screen.getByRole('button', { name: /Undo/ }));
+
+		const undone = posted();
+		expect(undone.entryNodeId).toBe('zone:the-halrow:entry');
+		expect(undone.nodes.find((node) => node.id === 'zone:the-halrow:entry')?.isEntryPoint).toBe(
+			true
+		);
+		expect(
+			undone.nodes.find((node) => node.id === 'zone:the-halrow:location:market')?.isEntryPoint
+		).toBe(false);
+	});
+
 	it('summarises a map-level issue that no node row can carry', () => {
 		render(
 			MapDetail,

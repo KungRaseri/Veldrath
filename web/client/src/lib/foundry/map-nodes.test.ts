@@ -4,6 +4,7 @@ import {
 	deleteBlockedReason,
 	deleteNode,
 	refOptionsFor,
+	setEntryNode,
 	suggestNodeId
 } from './map-nodes';
 import type { MapGraphDto, MapNodeDto, MapTargets } from './map-editor';
@@ -143,12 +144,17 @@ describe('addNode', () => {
 		expect(added.displayName).toBe('The Market');
 	});
 
-	it('marks an exit kind as an exit and an entry kind as the entry', () => {
+	it('marks an exit kind as an exit', () => {
 		const withExit = addNode(graph(), { nodeType: 'ZoneExit', displayName: 'North road' });
 		expect(withExit.nodes[withExit.nodes.length - 1].isExitPoint).toBe(true);
+	});
 
+	it('leaves an entry-kind node unflagged, because the entry is a role the author assigns', () => {
 		const withEntry = addNode(graph(), { nodeType: 'EntryPoint', displayName: 'Arrival' });
-		expect(withEntry.nodes[withEntry.nodes.length - 1].isEntryPoint).toBe(true);
+		const added = withEntry.nodes[withEntry.nodes.length - 1];
+
+		expect(added.nodeType).toBe('EntryPoint');
+		expect(added.isEntryPoint).toBe(false);
 	});
 
 	it('names an unnamed node rather than leaving a blank label the validator rejects', () => {
@@ -166,6 +172,74 @@ describe('addNode', () => {
 		const added = next.nodes[next.nodes.length - 1];
 
 		expect({ x: added.layoutX, y: added.layoutY }).toEqual({ x: 9, y: 9 });
+	});
+});
+
+describe('setEntryNode', () => {
+	it('points the map at the chosen node and flags only that node', () => {
+		const next = setEntryNode(graph(), 'hall');
+		const byId = new Map(next.nodes.map((candidate) => [candidate.id, candidate]));
+
+		expect(next.entryNodeId).toBe('hall');
+		expect(byId.get('hall')?.isEntryPoint).toBe(true);
+		expect(byId.get('entry')?.isEntryPoint).toBe(false);
+	});
+
+	it('keeps the structural placeholder on the map, unflagged, with its kind and reference', () => {
+		// Reassigning the arrival must not delete or rewrite the hub it left: it is still a node of this map.
+		const before = graph();
+		const next = setEntryNode(before, 'hall');
+		const hub = next.nodes.find((candidate) => candidate.id === 'entry');
+
+		expect(hub).toBeDefined();
+		expect(hub?.nodeType).toBe('EntryPoint');
+		expect(hub?.refId).toBe('entry');
+		expect(next.edges).toEqual(before.edges);
+	});
+
+	it('preserves the chosen node layout, reference, visibility and metadata', () => {
+		const before = graph();
+		const hidden = {
+			...before,
+			nodes: before.nodes.map((candidate) =>
+				candidate.id === 'hall'
+					? { ...candidate, refId: 'halrow-market', isHidden: true }
+					: candidate
+			)
+		};
+
+		const next = setEntryNode(hidden, 'hall');
+		const chosen = next.nodes.find((candidate) => candidate.id === 'hall');
+
+		expect(chosen).toMatchObject({
+			id: 'hall',
+			nodeType: 'Location',
+			refId: 'halrow-market',
+			isHidden: true,
+			isEntryPoint: true,
+			layoutX: 0,
+			layoutY: 1,
+			sortOrder: 10
+		});
+	});
+
+	it('clears the id and every flag when the author picks none', () => {
+		const next = setEntryNode(graph(), null);
+
+		expect(next.entryNodeId).toBeNull();
+		expect(next.nodes.some((candidate) => candidate.isEntryPoint)).toBe(false);
+	});
+
+	it('refuses an id that names no node on this map', () => {
+		const before = graph();
+
+		expect(setEntryNode(before, 'ghost')).toBe(before);
+	});
+
+	it('does not touch the graph when the entry is already the chosen node', () => {
+		const before = graph();
+
+		expect(setEntryNode(before, 'entry')).toBe(before);
 	});
 });
 

@@ -138,16 +138,6 @@ public static class MapGraphValidator
                     node.Id);
             }
 
-            if (node.NodeType == MapNodeType.EntryPoint && !node.IsEntryPoint)
-            {
-                AddError(
-                    issues,
-                    "entry_flag_missing",
-                    $"Entry node '{node.Id}' is not marked IsEntryPoint.",
-                    map.Id,
-                    node.Id);
-            }
-
             // A skill-check unlock is a roll against the player's own skill and carries its gate in
             // DiscoverThreshold; only the content-gated types need a key that names a quest/item/achievement.
             if (UnlockKeyCatalogue.IsContentGated(node.UnlockType) &&
@@ -383,6 +373,17 @@ public static class MapGraphValidator
         return new MapGraphValidationResult(issues);
     }
 
+    /// <summary>
+    /// Validates that the map names a node it has, and that the node carries the entry role.
+    /// </summary>
+    /// <remarks>
+    /// The entry is a role a node of any kind plays, not a kind of its own: a zone board's arrival is the
+    /// location a character lands on, and a region board keeps a structural <c>EntryPoint</c> hub. So the only
+    /// thing that can be wrong about the named node is the flag — its kind and reference stay its own business,
+    /// which is what lets a retained placeholder keep its kind after the entry moves. A node of the
+    /// <c>EntryPoint</c> kind that is no longer the entry is likewise just a hub, so it is not required to keep
+    /// the flag; nothing may infer the role from the kind, in either direction.
+    /// </remarks>
     private static void ValidateEntryNode(
         MapGraph map,
         IReadOnlyDictionary<string, MapNodeEntry> nodes,
@@ -411,16 +412,6 @@ public static class MapGraphValidator
                 issues,
                 "entry_flag_mismatch",
                 $"Entry node '{entryNode.Id}' is not marked IsEntryPoint.",
-                map.Id,
-                entryNode.Id);
-        }
-
-        if (entryNode.NodeType != MapNodeType.EntryPoint)
-        {
-            AddWarning(
-                issues,
-                "entry_type_mismatch",
-                $"Entry node '{entryNode.Id}' has node type '{entryNode.NodeType}' instead of EntryPoint.",
                 map.Id,
                 entryNode.Id);
         }

@@ -531,11 +531,11 @@ public class MapGraphSeederTests
         result.Issues.Where(issue => issue.Severity == MapGraphValidationSeverity.Error)
             .Should().BeEmpty("the derived graph must not carry a single error");
 
-        // Every remaining warning is the same structural one: a zone board's entry is a real location now, and the
-        // validator still expects an artificial `EntryPoint` node there. There is deliberately no arrival node left
-        // to satisfy it, so the warning is expected once per zone board and nowhere else.
-        result.Issues.Should().OnlyContain(issue => issue.Code == "entry_type_mismatch");
-        result.Issues.Should().HaveCount(maps.Count(map => map.MapType == MapType.Zone));
+        // Nothing is expected: a zone board's entry is the visible location a character arrives on, and once the
+        // entry is validated as a role rather than a node kind there is no warning left to carry. The world rule
+        // that needs a live map to report (a live zone no door reaches) is not armed here — `liveMapIds` is not
+        // supplied, which is the normal state of a graph being authored.
+        result.Issues.Should().BeEmpty("the derived graph is clean: no errors and no warnings");
     }
 
     [Fact]

@@ -2,7 +2,8 @@ import { layoutCanvas, nextFreeCell, type CanvasCell } from './map-canvas';
 import type { MapGraphDto, MapNodeDto, MapTargets } from './map-editor';
 
 /**
- * Node authoring rules: what a new node looks like, and when one may be removed.
+ * Node authoring rules: what a new node looks like, which node carries the entry role, and when one may be
+ * removed.
  *
  * The rules are pure so the inspector and the page cannot disagree, and so the refusals are tested
  * without a browser. One refusal is deliberately *not* here: whether another map's exit targets this
@@ -94,6 +95,10 @@ export interface NewNode {
  * Adds a node with the defaults the plan settled: `sortOrder` after the last node, a free cell near the
  * selection, and the exit flag set from the node kind.
  *
+ * The entry flag is deliberately *not* set from the kind: the entry is a role the author assigns to an
+ * existing node (see {@link setEntryNode}), so an `EntryPoint`-kind node starts as an unflagged hub like any
+ * other. Flagging it here would make a newly drawn node the map's arrival without the author saying so.
+ *
  * @param graph The map to change.
  * @param input What kind of node to add and what to call it.
  * @returns A new graph with the node appended.
@@ -113,7 +118,7 @@ export function addNode(graph: MapGraphDto, input: NewNode): MapGraphDto {
 		iconKey: null,
 		layoutX: cell.x,
 		layoutY: cell.y,
-		isEntryPoint: input.nodeType === 'EntryPoint',
+		isEntryPoint: false,
 		isExitPoint: isExitNodeType(input.nodeType),
 		targetMapId: null,
 		targetNodeId: null,
@@ -125,6 +130,43 @@ export function addNode(graph: MapGraphDto, input: NewNode): MapGraphDto {
 	};
 
 	return { ...graph, nodes: [...graph.nodes, node] };
+}
+
+/**
+ * Points the map at a node and marks it as the entry.
+ *
+ * The entry is a role a node of any kind plays, not a kind of its own: a zone board's arrival is the location
+ * a character lands on, and a structural `EntryPoint` hub serves the same role on a region board. So the id and
+ * the flag move together — exactly the chosen node carries `isEntryPoint`, and every other node loses it,
+ * including the `EntryPoint`-kind placeholder the entry just left. Its kind, reference, visibility, edges,
+ * door targets and metadata are untouched; only the flag changes.
+ *
+ * `null` clears the role from every node. An id that names no node on this map is a refusal, not a guess: the
+ * graph comes back unchanged so a stale option cannot silently point the map at nothing.
+ *
+ * @param graph The map to change.
+ * @param entryNodeId The node arrival should land on, or `null` for no entry.
+ * @returns A new graph, or the same graph when the id names no node on this map.
+ */
+export function setEntryNode(graph: MapGraphDto, entryNodeId: string | null): MapGraphDto {
+	if (entryNodeId !== null && !graph.nodes.some((node) => node.id === entryNodeId)) {
+		return graph;
+	}
+
+	const unchanged =
+		graph.entryNodeId === entryNodeId &&
+		graph.nodes.every((node) => node.isEntryPoint === (node.id === entryNodeId));
+
+	if (unchanged) return graph;
+
+	return {
+		...graph,
+		entryNodeId,
+		nodes: graph.nodes.map((node) => ({
+			...node,
+			isEntryPoint: node.id === entryNodeId
+		}))
+	};
 }
 
 /**
