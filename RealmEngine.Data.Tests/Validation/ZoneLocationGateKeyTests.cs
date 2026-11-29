@@ -127,19 +127,22 @@ public class ZoneLocationGateKeyTests
         result.Issues.Should().NotContain(issue => issue.Rule == "unlock_key_unknown");
     }
 
-    [Fact]
-    public void A_skill_check_location_gate_is_left_alone_even_with_its_type_supplied()
+    [Theory]
+    [InlineData("skill_check_active")]
+    [InlineData("skill_check_passive")]
+    public void A_skill_check_location_gate_is_left_alone_even_with_its_type_supplied(string unlockType)
     {
         // Arrange — the seeded world has one hidden location whose UnlockKey is `perception` on a
-        // `skill_check_active` gate. A skill check keeps its gate in DiscoverThreshold, so resolving that key against
-        // a content catalogue would report a working gate as broken. The type is supplied here precisely so a missing
-        // content-gated guard cannot hide behind "the caller skipped it".
-        var location = Location("skill_check_active", "perception");
+        // `skill_check_active` gate, and eight more skill gates that carry their gate in DiscoverThreshold. A skill
+        // check is not content, so resolving that key against a content catalogue would report a working gate as
+        // broken. The type is supplied here precisely so a missing content-gated guard cannot hide behind "the caller
+        // skipped it".
+        var location = Location(unlockType, "perception");
         location.Traits.DiscoverThreshold = 8;
 
         var result = new ZoneLocationValidator().Validate(
             location,
-            CatalogueWith(("skill_check_active", ["some-other-skill"]), ("quest", ["relic-chamber"])));
+            CatalogueWith((unlockType, ["some-other-skill"]), ("quest", ["relic-chamber"])));
 
         // Assert
         result.Issues.Should().NotContain(issue => issue.Rule == "unlock_key_unknown");
