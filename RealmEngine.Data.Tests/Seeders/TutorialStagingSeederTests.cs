@@ -1,4 +1,4 @@
-using Microsoft.EntityFrameworkCore;
+﻿using Microsoft.EntityFrameworkCore;
 using RealmEngine.Data.Entities;
 using RealmEngine.Data.Persistence;
 using RealmEngine.Data.Seeders;
@@ -123,17 +123,20 @@ public class TutorialStagingSeederTests
     }
 
     [Fact]
-    public async Task Seeding_authors_a_hidden_camp_node_with_a_one_way_road_into_the_square()
+    public async Task Seeding_derives_a_hidden_camp_node_with_a_one_way_road_into_the_square()
     {
-        // Nothing derives map nodes from zone locations, so the staging location is only a place a character can stand
-        // on once a node names it. The node is hidden: GetMapGraphHubCommand returns a hidden node to the character
-        // standing on it (or one holding its unlock slug), which is how the arrival point disappears after the walk
-        // into town. The road into the square is one way — a road back would put the staging point into Crestfall's
-        // walkable graph, which is the one thing hiding it is for.
+        // The staging point is a ZoneLocation like any other, and the map graph is derived from the location rows: the
+        // camp is the zone's IsTutorialStart location, so the derivation makes its node the board's entry, and its
+        // hidden-ness comes from Traits.IsHidden rather than from a seeder-side list. The road into the square is one
+        // way because the connection row is one way — a road back would put the staging point permanently into
+        // Crestfall's walkable graph, which is the one thing hiding the location is for.
         await using var db = CreateDbContext();
 
+        await ZoneLocationsSeeder.SeedAsync(db);
+        await ZoneLocationsConnectionSeeder.SeedAsync(db);
         await MapGraphSeeder.SeedAsync(db);
 
+        var map = await db.Maps.AsNoTracking().SingleAsync(candidate => candidate.Id == "zone:crestfall");
         var nodes = await db.MapNodes.AsNoTracking()
             .Where(node => node.MapId == "zone:crestfall")
             .ToListAsync();
@@ -143,7 +146,8 @@ public class TutorialStagingSeederTests
         camp.NodeType.Should().Be(MapNodeType.Location);
         camp.RefId.Should().Be("first-light-camp");
         camp.IsHidden.Should().BeTrue("the camp is drawn only while a character stands on it");
-        camp.IsEntryPoint.Should().BeFalse("Arrival is the zone entry, not the camp");
+        camp.IsEntryPoint.Should().BeTrue("the board's entry is the location a new character wakes on, not an arrival node");
+        map.EntryNodeId.Should().Be(camp.Id);
 
         var edges = await db.MapEdges.AsNoTracking()
             .Where(edge => edge.MapId == "zone:crestfall")
@@ -160,25 +164,12 @@ public class TutorialStagingSeederTests
                 IsHidden = false,
             });
 
-        // The generated chain links every location in sort order, hidden ones included — that is how a hidden node is
-        // reachable once a player is on it. The camp sits at the chain's tail (SortOrder after the low quarter), so it
-        // takes the chain's last hop rather than the arrival hop: put it first and the merchant market moves from one
-        // visible step off Arrival to four. The tutorial needs both halves pinned — the camp's chain partner is the
-        // low quarter, and Arrival still walks straight to the market — plus the authored road, which must exist and be
-        // walkable with no road back from the square.
-        edges.Should().Contain(
-            edge => edge.FromNodeId == "zone:crestfall:location:low-quarter" && edge.ToNodeId == camp.Id,
-            "the camp is the tail of the generated location chain, after the low quarter");
-        edges.Should().Contain(
-            edge => edge.FromNodeId == "zone:crestfall:entry"
-                && edge.ToNodeId == "zone:crestfall:location:aurelian-market",
-            "the arrival hop must stay on the merchant market, or the nearest shop is four visible steps away");
-        edges.Should().NotContain(
-            edge => edge.FromNodeId == "zone:crestfall:entry" && edge.ToNodeId == camp.Id,
-            "the camp must not take the arrival hop");
         edges.Should().NotContain(
             edge => edge.FromNodeId == "zone:crestfall:location:crestfall-square" && edge.ToNodeId == camp.Id,
             "a road back from the square would put the staging camp permanently into the town's walkable graph");
+        nodes.Should().NotContain(
+            node => node.Id.EndsWith(":entry", StringComparison.Ordinal),
+            "the arrival node the camp used to hang beside is gone: the camp is the entry");
     }
 
     [Fact]
@@ -198,6 +189,7 @@ public class TutorialStagingSeederTests
         });
         await db.SaveChangesAsync();
 
+        await ZoneLocationsSeeder.SeedAsync(db);
         await ZoneLocationsConnectionSeeder.SeedAsync(db);
 
         var connections = await db.ZoneLocationConnections.AsNoTracking().ToListAsync();
@@ -207,9 +199,15 @@ public class TutorialStagingSeederTests
                 && connection.ToLocationSlug == "crestfall-square"
                 && connection.ConnectionType == "walk",
             "a pre-seeded database has to gain the tutorial road without being thrown away");
-        connections.Should().HaveCount(
-            12,
-            "the twelve authored Crestfall rows, with the one that was already present reused rather than duplicated");
+        var locations = await db.ZoneLocations.AsNoTracking()
+            .Where(location => location.IsActive)
+            .Select(location => location.Slug)
+            .ToListAsync();
+
+        connections.Select(connection => connection.FromLocationSlug).Distinct(StringComparer.Ordinal)
+            .Should().BeEquivalentTo(
+                locations,
+                "every seeded location declares at least one road out, so the map graph has an edge for every one of them");
     }
 
     [Fact]

@@ -1,4 +1,4 @@
-using Microsoft.EntityFrameworkCore;
+﻿using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using RealmEngine.Core.Features.Achievements.Services;
 using RealmEngine.Data.Entities;
@@ -236,6 +236,50 @@ public class SeededContentValidationTests
             .ToList();
 
         errors.Should().BeEmpty("the seeded world must load: every dungeon escapable and every room reachable");
+    }
+
+    [Fact]
+    public async Task The_seeded_world_reports_only_the_derived_entry_point_warning()
+    {
+        // The map graph is derived from the connection rows now, so the artificial arrival node it used to carry is
+        // gone: a zone board's entry point is the location a character arrives on. The validator still expects an
+        // `EntryPoint`-typed node there and reports `entry_type_mismatch` once per zone board — that is the one
+        // expected warning, and this test is the ratchet around it: any other warning, and any error, fails here.
+        await using var probe = new SeededContentProbe();
+        await using var content = await probe.CreateContextAsync();
+
+        var maps = await content.Maps
+            .Include(map => map.Nodes)
+            .Include(map => map.Edges)
+            .AsNoTracking()
+            .ToListAsync();
+
+        var result = MapGraphValidator.ValidateWorld(
+            maps.Select(ToGraph).ToList(),
+            knownRegionSlugs: maps.Where(map => map.MapType == MapType.Region).Select(map => map.OwnerId)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase),
+            knownZoneSlugs: maps.Where(map => map.MapType == MapType.Zone).Select(map => map.OwnerId)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase),
+            knownLocationSlugs: (await content.ZoneLocations.AsNoTracking().Select(location => location.Slug).ToListAsync())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase));
+
+        var errors = result.Issues
+            .Where(issue => issue.Severity == MapGraphValidationSeverity.Error)
+            .Select(issue => $"{issue.Code} [{issue.MapId}/{issue.NodeId}] {issue.Message}")
+            .ToList();
+
+        errors.Should().BeEmpty();
+
+        var warnings = result.Issues
+            .Where(issue => issue.Severity == MapGraphValidationSeverity.Warning)
+            .GroupBy(issue => issue.Code, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
+
+        warnings.Should().ContainSingle()
+            .Which.Key.Should().Be("entry_type_mismatch");
+        warnings["entry_type_mismatch"].Should().Be(
+            maps.Count(map => map.MapType == MapType.Zone),
+            "one per zone board: the entry is a real location, and there is no arrival node left to satisfy the rule");
     }
 
     [Fact]

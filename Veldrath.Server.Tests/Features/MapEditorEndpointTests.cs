@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -44,8 +44,9 @@ public class MapEditorEndpointTests(WebAppFactory factory)
 
         if (!await db.Maps.AnyAsync())
         {
-            await MapGraphSeeder.SeedAsync(db);
             await ZoneLocationsSeeder.SeedAsync(db);
+            await ZoneLocationsConnectionSeeder.SeedAsync(db);
+            await MapGraphSeeder.SeedAsync(db);
         }
 
         return await db.Maps
@@ -79,7 +80,7 @@ public class MapEditorEndpointTests(WebAppFactory factory)
                     false,
                     true,
                     "region:cinderplain",
-                    "region:cinderplain:entry",
+                    "region:cinderplain",
                     false,
                     null,
                     null,

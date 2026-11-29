@@ -1,4 +1,4 @@
-using MediatR;
+﻿using MediatR;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -303,8 +303,9 @@ public class PrepareTutorialHubCommandTests : IDisposable
     {
         var catalog = new SqliteContentCatalog();
         await using var content = catalog.CreateContext();
-        await MapGraphSeeder.SeedAsync(content);
         await ZoneLocationsSeeder.SeedAsync(content);
+        await ZoneLocationsConnectionSeeder.SeedAsync(content);
+        await MapGraphSeeder.SeedAsync(content);
         return catalog;
     }
 

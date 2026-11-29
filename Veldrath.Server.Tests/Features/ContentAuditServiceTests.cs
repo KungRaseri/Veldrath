@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -79,6 +79,8 @@ public class ContentAuditServiceTests
         public async Task SeedMapGraphAsync()
         {
             await using var context = CreateDbContext();
+            await ZoneLocationsSeeder.SeedAsync(context);
+            await ZoneLocationsConnectionSeeder.SeedAsync(context);
             await MapGraphSeeder.SeedAsync(context);
         }
 

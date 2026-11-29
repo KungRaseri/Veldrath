@@ -1,4 +1,4 @@
-namespace Veldrath.Server.Data.Seeders;
+﻿namespace Veldrath.Server.Data.Seeders;
 
 /// <summary>A canonical name and description pair for one seeded world row.</summary>
 /// <param name="Name">The display name the row ships with (the <c>DisplayName</c> of a map node).</param>
@@ -181,17 +181,17 @@ public static class WorldCanonText
             ["region:saltcliff:zone:tolvaren"] = Copy(Zones["tolvaren"]),
             ["region:saltcliff:zone:sunken-name"] = Copy(Zones["sunken-name"]),
 
-            // Region exits carry the destination region's name and description.
+            // Region exits carry the destination region's name and description. One per border the zone connection
+            // rows declare: Saltcliff's border is Greymoor only (`RegionConnections`), so there is no
+            // `region:saltcliff:exit:cinderplain` — the authored graph used to invent one.
             ["region:cinderplain:exit:greymoor"] = Copy(Regions["greymoor"]),
             ["region:greymoor:exit:cinderplain"] = Copy(Regions["cinderplain"]),
             ["region:greymoor:exit:saltcliff"] = Copy(Regions["saltcliff"]),
             ["region:saltcliff:exit:greymoor"] = Copy(Regions["greymoor"]),
-            ["region:saltcliff:exit:cinderplain"] = Copy(Regions["cinderplain"]),
             ["region:varenmark:exit:greymoor"] = Copy(Regions["greymoor"]),
 
             // The Maw's own map nodes name the zone in their description, and there is no region or zone copy to
             // borrow, so these are written out.
-            ["zone:kaldrek-maw:entry"] = new("Arrival", "Arrival point for the Maw."),
             ["zone:kaldrek-maw:location:fire-ancients-chamber"] = new(
                 "The Fire-Ancient's Chamber",
                 "The Fire-Ancient's Chamber in the Maw."),
