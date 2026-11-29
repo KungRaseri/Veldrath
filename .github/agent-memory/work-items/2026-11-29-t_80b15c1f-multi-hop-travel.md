@@ -16,10 +16,10 @@ the arrival once. The old adjacency check is gone, and so is the refusal that a 
 What the code looks like now:
 
 - **`TravelRoutePlanner`** (same file, `internal`) owns the search. Nodes are keyed by `(mapId, nodeId)`; a hop is
-  either a traversable `MapEdge` in its declared direction or a door's crossing, and a crossing lands on the node
-  `EdgeLanding.Resolve` gives (the road that leaves toward where the traveller came from), never on the door's
-  declared target. Boards are loaded lazily through `IMapGraphRepository.GetMapAsync` and cached per request, misses
-  included.
+  either a traversable `MapEdge` in its declared direction or a door's crossing, and a crossing lands on the road
+  that leaves toward where the traveller came from, and on the door's declared target when no road applies — a
+  region entrance, a one-way road into the zone, or a road the character may not see. Boards are loaded lazily
+  through `IMapGraphRepository.GetMapAsync` and cached per request, misses included.
 - **One implementation.** A single hop is a route of two waypoints; the passage rules and the landing rule are the
   same code for a walk, a crossing and a journey of nine hops. `TravelToNodeHubResult.Path` carries the ordered node
   ids (origin first, the landing appended when the last hop crosses), so a client can render the way it came.

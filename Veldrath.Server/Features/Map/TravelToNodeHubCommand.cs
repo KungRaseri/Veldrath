@@ -54,8 +54,9 @@ public record TravelToNodeHubResult
 
     /// <summary>
     /// Gets the ordered node ids the journey walked, from the character's current node to the node they landed on:
-    /// a one-hop walk has two entries, and a crossing appends the node the arrival rule lands them on. A route
-    /// carried by the graph therefore answers "which way did I come" without a second round trip.
+    /// a one-hop walk has two entries, and a crossing appends the node the arrival rule lands them on. Re-entering
+    /// the node the character already occupies is the one-entry case — the journey never left it. A route carried by
+    /// the graph therefore answers "which way did I come" without a second round trip.
     /// </summary>
     public IReadOnlyList<string> Path { get; init; } = [];
 
@@ -242,6 +243,17 @@ public class TravelToNodeHubCommandHandler
         var unlockedSlugs = await _unlockedRepo.GetUnlockedSlugsAsync(
             request.CharacterId,
             cancellationToken);
+
+        // A door is a destination like any other, and its own gate is the one the character would face standing on
+        // it. The route exempts the requested node from the passage rule and the arrival below gates the node the
+        // crossing *lands* on, so without this a hidden door would be walked through and only the far side judged —
+        // its IsHidden/UnlockType never consulted. A plain location destination keeps that arrival check, which is
+        // what still lets a character walk back to the staged camp they were placed on.
+        if (!string.IsNullOrWhiteSpace(selectedNode.TargetMapId) &&
+            !TravelRoutePlanner.IsVisible(selectedNode, unlockedSlugs, currentNode.Id))
+        {
+            return Fail(DescribeUnreachableDestination(selectedNode));
+        }
 
         if (string.IsNullOrWhiteSpace(selectedNode.TargetMapId) &&
             string.Equals(originMap.Id, map.Id, StringComparison.OrdinalIgnoreCase) &&
