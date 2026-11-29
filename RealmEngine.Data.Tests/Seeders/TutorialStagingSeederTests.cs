@@ -161,10 +161,21 @@ public class TutorialStagingSeederTests
             });
 
         // The generated chain links every location in sort order, hidden ones included — that is how a hidden node is
-        // reachable once a player is on it, and the bypass pass exists so a hidden location never cuts the visible
-        // town in two. So the camp also carries the chain's arrival hop and a discovery hop from the market. What the
-        // tutorial has to pin is the authored road: it must exist and be walkable, and the square must not carry one
-        // back — a return road is what would make the staging camp a permanent piece of the town's walk graph.
+        // reachable once a player is on it. The camp sits at the chain's tail (SortOrder after the low quarter), so it
+        // takes the chain's last hop rather than the arrival hop: put it first and the merchant market moves from one
+        // visible step off Arrival to four. The tutorial needs both halves pinned — the camp's chain partner is the
+        // low quarter, and Arrival still walks straight to the market — plus the authored road, which must exist and be
+        // walkable with no road back from the square.
+        edges.Should().Contain(
+            edge => edge.FromNodeId == "zone:crestfall:location:low-quarter" && edge.ToNodeId == camp.Id,
+            "the camp is the tail of the generated location chain, after the low quarter");
+        edges.Should().Contain(
+            edge => edge.FromNodeId == "zone:crestfall:entry"
+                && edge.ToNodeId == "zone:crestfall:location:aurelian-market",
+            "the arrival hop must stay on the merchant market, or the nearest shop is four visible steps away");
+        edges.Should().NotContain(
+            edge => edge.FromNodeId == "zone:crestfall:entry" && edge.ToNodeId == camp.Id,
+            "the camp must not take the arrival hop");
         edges.Should().NotContain(
             edge => edge.FromNodeId == "zone:crestfall:location:crestfall-square" && edge.ToNodeId == camp.Id,
             "a road back from the square would put the staging camp permanently into the town's walkable graph");

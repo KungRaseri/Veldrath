@@ -14,14 +14,14 @@ carries `Traits.IsTutorialStart`, then accepts the quest slug from `Tutorial:Tut
 `first-steps`). No seeded location carried the trait and no seeded quest had that slug, so every login took the
 degraded path and printed "The tutorial has not been set up yet, so you begin at the usual place."
 
-Four seeded rows and one map node close that:
+Three seeded rows and one map node close that:
 
 | Row | File | Shape |
 |---|---|---|
 | `first-light-camp` | [`ZoneLocationsSeeder`](../../../RealmEngine.Data/Seeders/ZoneLocationsSeeder.cs) | `crestfall` zone, `Size 1 / DangerLevel 1 / Population 5 / MinLevel 0`, `Traits` = `SafeRespawn`, `IsTutorialStart`, `IsHidden` |
 | `first-light-camp → crestfall-square` | [`ZoneLocationsConnectionSeeder`](../../../RealmEngine.Data/Seeders/ZoneLocationsConnectionSeeder.cs) | one-way `walk`, the only outgoing content row from the camp |
 | `first-steps` | [`QuestsSeeder`](../../../RealmEngine.Data/Seeders/QuestsSeeder.cs) | `story`, `MinLevel 1`, one `talk:wayfarer-elder` objective, 50 xp / 10 gold |
-| `zone:crestfall:location:first-light-camp` | [`MapGraphSeeder`](../../../RealmEngine.Data/Seeders/MapGraphSeeder.cs) | `MapNodeType.Location`, `IsHidden = true`, `SortOrder 10`, one authored walk to the square |
+| `zone:crestfall:location:first-light-camp` | [`MapGraphSeeder`](../../../RealmEngine.Data/Seeders/MapGraphSeeder.cs) | `MapNodeType.Location`, `IsHidden = true`, `SortOrder 55`, one authored walk to the square |
 
 ## Why the camp also has a map node
 
@@ -32,11 +32,14 @@ occupy or walk from. The node is hidden, and `GetMapGraphHubCommand.IsVisible` r
 character standing on it (or to one holding its unlock slug) — the arrival point is drawn while they are there and
 disappears once they have walked into town, with no per-character flag and no extra column.
 
-`ConnectZoneEntriesToLocations` chains every location in sort order, hidden ones included, so the camp also receives
-the generated Arrival hop and a discovery hop from the Aurelian Market; that is how every hidden location in this
-seeder is linked (Strangled Oak, Bone Hollow, Tidal Grotto). The authored edge the tutorial needs is the one road into
-the square, and the square carries no road back — its four cardinal directions are already used, so the generated hop
-in that direction is skipped. That one-way authored edge is what a character wakes up and walks.
+`ConnectZoneEntriesToLocations` chains every location in sort order, hidden ones included. Sort order is not cosmetic:
+the first location in the chain gets the generated Arrival hop, and the camp's first attempt at `SortOrder 10` handed it
+the `entry ↔ aurelian-market` pair and left Crestfall's `HasMerchant` market four visible steps from where a character
+arrives. The camp is now at `SortOrder 55`, the tail of the chain, after `low-quarter (50)`: it takes the chain's last
+hop from the low quarter, every pre-existing edge stays, and the market is one hop from Arrival again. The authored edge
+the tutorial needs is the one road into the square, and the square carries no road back — a return road would put the
+staging point permanently into the town's walkable graph. That one-way authored edge is what a character wakes up and
+walks.
 
 ## Why the quest step is `talk`, not `visit`
 
@@ -58,10 +61,10 @@ so a re-seed is still a no-op and an older database gains the road. Nothing read
 runtime — the graph a player walks is the map graph — so the row is the content record of the road, and the map edge
 above is the road.
 
-## Verification (this worktree, `development` @ `d8076456` + `origin/wt/t_10f666a0` @ `71def450`)
+## Verification (this worktree, `development` @ `d8076456`, at the branch head that carries this note)
 
 - `dotnet build Realm.Full.slnx` → 0 warnings, 0 errors. `dotnet format Realm.Full.slnx --verify-no-changes` → exit 0.
-- `dotnet test Realm.Full.slnx` → see the PR body for the run on the corrected head.
+- `dotnet test Realm.Full.slnx` → 6885 passed / 0 failed (Shared 1158, Discord 76, Core 2748, Data 727, Server 2176).
 - Seeder tests in [`TutorialStagingSeederTests`](../../../RealmEngine.Data.Tests/Seeders/TutorialStagingSeederTests.cs):
   `Seeding_authors_first_light_camp_as_the_only_tutorial_start`,
   `Seeding_authors_a_one_way_road_from_the_camp_into_the_square`,
@@ -71,9 +74,12 @@ above is the road.
   `Seeding_the_tutorial_content_twice_adds_no_duplicate_rows`.
 - `MapGraphSeederTests` counts move with the row: 149 nodes and 335 edges (the node, the authored road, and the two
   generated chain hops).
-- Map-graph validation over the seeded catalog **with** `locationZones`, measured with a throwaway probe: 0 errors,
-  2 warnings (`map_without_exit` on `zone:soddenfen` and `zone:tidewrack-flats`, both older than this card).
-  `location_missing_node` is gone; 68 locations, 149 nodes, 335 edges.
+- `Seeding_authors_a_hidden_camp_node_with_a_one_way_road_into_the_square` also pins `entry → aurelian-market` and that
+  the camp's chain partner is `low-quarter`, so a sort-order regression cannot silently re-route the town.
+- Map-graph validation over the seeded catalog **with** `locationZones` and `liveMapIds`, measured with a throwaway
+  probe on base and branch: 0 errors, 3 warnings on both trees — 2 × `map_without_exit` (`zone:soddenfen`,
+  `zone:tidewrack-flats`) plus `map_unreachable zone:playground`, all older than this card. `location_missing_node` is
+  gone; 68 locations, 149 nodes, 335 edges.
 - `SeededContentValidationTests.The_seeded_world_gates_only_on_content_that_exists` never listed `first-steps`, so the
   ratchet needed no edit.
 
