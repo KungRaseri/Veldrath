@@ -221,7 +221,9 @@ Methods: `AddItemsAsync`, `AddItemAsync`, `HasInventorySpaceAsync`, `GetItemCoun
 - Tests asserting on `PowerDto.School` should check raw values (`"fire"`, `"arcane"`, etc.), not broad traditions.
 
 ### QuestDto — Partially-Unmapped Fields
-- `EfCoreQuestRepository.MapToModel` does **not** set `QuestType` or `Difficulty` on the shared `Quest` model. Those fields default to empty string. Only `Slug`, `Title` (= DisplayName), `DisplayName`, and `RarityWeight` are populated from the entity.
+- `EfCoreQuestRepository.MapToModel` does **not** set `QuestType` or `Difficulty` on the shared `Quest` model. Those fields default to empty string; `TypeKey` is the entity's category (`story`, `combat`), not the shared model's quest type, so it is not projected there either.
+- It **does** map `Objectives`, `GoldReward`, `XpReward` and `Description` (quest rows carry no description, so the first objective's authored `Description` is used). Objectives are keyed `<type>:<target>` (`talk:wayfarer-elder`) — the shape `QuestJournal.MatchesObjective` splits on — with duplicate keys summed and quantity floored at 1.
+- That mapping is load-bearing, not cosmetic: `AcceptQuestHubCommandHandler` copies exactly those fields into the journal, so a summary-only map made every shipped quest complete on accept with 0 gold / 0 xp and made every `AdvanceQuestObjectives` call a no-op. Pinned by `EfCoreQuestRepositoryTests` (`.Data.Tests`) and `QuestMutationHubCommandHandlerTests` (`.Server.Tests`) over the seeded `QuestsSeeder`.
 
 ### WeaponDto / ArmorDto / MaterialDto (session-19)
 - `WeaponDto(Slug, DisplayName, TypeKey, WeaponType, RarityWeight)` added to `Veldrath.Contracts/Content/ContentContracts.cs`

@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using RealmEngine.Data.Entities;
 using RealmEngine.Data.Persistence;
 using RealmEngine.Data.Repositories;
+using RealmEngine.Data.Seeders;
 
 namespace RealmEngine.Data.Tests.Repositories;
 
@@ -662,6 +663,65 @@ public class EfCoreQuestRepositoryTests
         var result = await repo.GetByTypeKeyAsync("main");
 
         result.Should().HaveCount(2).And.OnlyContain(q => q.Slug != "quest-b");
+    }
+
+    [Fact]
+    public async Task GetBySlugAsync_MapsTheSeededTutorialQuestObjectivesAndRewards()
+    {
+        // The seeder row is the one the server reads: AcceptQuestHubCommandHandler copies exactly these fields into
+        // the journal, so a mapping that drops them turns `first-steps` into an already-complete quest worth nothing.
+        await using var db = CreateDbContext();
+        await QuestsSeeder.SeedAsync(db);
+        var repo = new EfCoreQuestRepository(db, NullLogger<EfCoreQuestRepository>.Instance);
+
+        var quest = await repo.GetBySlugAsync("first-steps");
+
+        quest.Should().NotBeNull();
+        quest!.Objectives.Should().ContainSingle();
+        quest.Objectives.Should().ContainKey("talk:wayfarer-elder");
+        quest.Objectives["talk:wayfarer-elder"].Should().Be(1);
+        quest.XpReward.Should().Be(50);
+        quest.GoldReward.Should().Be(10);
+        quest.Description.Should().Be(
+            "Follow the road down into the square and speak with the old wayfarer waiting there.",
+            "the journal shows the first authored objective text");
+    }
+
+    [Fact]
+    public async Task GetBySlugAsync_MapsEverySeededObjectiveOfAMultiStepQuest()
+    {
+        await using var db = CreateDbContext();
+        await QuestsSeeder.SeedAsync(db);
+        var repo = new EfCoreQuestRepository(db, NullLogger<EfCoreQuestRepository>.Instance);
+
+        var quest = await repo.GetBySlugAsync("the-lost-shipment");
+
+        quest.Should().NotBeNull();
+        quest!.Objectives.Should().BeEquivalentTo(new Dictionary<string, int>
+        {
+            ["kill:bandit-ruffian"] = 3,
+            ["collect:lost-cargo"] = 1,
+            ["talk:village-blacksmith"] = 1,
+        });
+        quest.XpReward.Should().Be(400);
+        quest.GoldReward.Should().Be(80);
+    }
+
+    [Fact]
+    public async Task GetBySlugAsync_QuestWithoutObjectives_KeepsEmptyObjectivesAndNoRewards()
+    {
+        await using var db = CreateDbContext();
+        db.Quests.Add(MakeQuest("quiet-errand"));
+        await db.SaveChangesAsync();
+        var repo = new EfCoreQuestRepository(db, NullLogger<EfCoreQuestRepository>.Instance);
+
+        var quest = await repo.GetBySlugAsync("quiet-errand");
+
+        quest.Should().NotBeNull();
+        quest!.Objectives.Should().BeEmpty();
+        quest.GoldReward.Should().Be(0);
+        quest.XpReward.Should().Be(0);
+        quest.Description.Should().BeEmpty();
     }
 }
 

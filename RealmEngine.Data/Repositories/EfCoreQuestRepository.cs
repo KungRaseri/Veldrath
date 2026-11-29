@@ -49,5 +49,56 @@ public class EfCoreQuestRepository(ContentDbContext db, ILogger<EfCoreQuestRepos
         DisplayName = e.DisplayName ?? e.Slug,
         RarityWeight = e.RarityWeight,
         Type = e.Traits.MainStory == true ? "main" : "side",
+        Description = DescribeQuest(e),
+        Objectives = MapObjectives(e),
+        GoldReward = e.Stats.GoldReward ?? 0,
+        XpReward = e.Stats.XpReward ?? 0,
     };
+
+    /// <summary>
+    /// Builds the journal's objective dictionary from the owned objective rows.
+    /// </summary>
+    /// <remarks>
+    /// Keys use the <c>&lt;kind&gt;:&lt;target&gt;</c> shape (<c>talk:wayfarer-elder</c>) because that is what
+    /// <c>QuestJournal.MatchesObjective</c> splits on: a plain target would never match an advance, and a
+    /// missing objective would make the journal entry report as complete the moment it is accepted. Two rows
+    /// naming the same kind and target are summed rather than overwritten, so neither requirement is silently
+    /// dropped.
+    /// </remarks>
+    private static Dictionary<string, int> MapObjectives(Entities.Quest e)
+    {
+        var objectives = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var items = e.Objectives?.Items;
+        if (items is null)
+            return objectives;
+
+        foreach (var objective in items)
+        {
+            if (string.IsNullOrWhiteSpace(objective.Type) || string.IsNullOrWhiteSpace(objective.Target))
+                continue;
+
+            var key = $"{objective.Type.Trim()}:{objective.Target.Trim()}";
+            // Content validation requires at least one; a zero here would satisfy itself with no progress made.
+            var quantity = Math.Max(1, objective.Quantity);
+            objectives[key] = objectives.GetValueOrDefault(key) + quantity;
+        }
+
+        return objectives;
+    }
+
+    /// <summary>
+    /// Picks the journal text: the first authored objective description, since the quest row carries no
+    /// description of its own.
+    /// </summary>
+    private static string DescribeQuest(Entities.Quest e)
+    {
+        var items = e.Objectives?.Items;
+        if (items is null)
+            return string.Empty;
+
+        return items
+            .Select(objective => objective.Description)
+            .FirstOrDefault(description => !string.IsNullOrWhiteSpace(description))
+            ?? string.Empty;
+    }
 }
