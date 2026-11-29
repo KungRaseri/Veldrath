@@ -18,9 +18,9 @@ const roleCatalog = [
 	},
 	{
 		name: Roles.Moderator,
-		description: 'Player-facing moderation: ban, kick, warn, mute, and view players.',
+		description:
+			'Player-facing moderation: kick, warn, mute, view players, and send announcements.',
 		permissions: [
-			Permissions.BanPlayers,
 			Permissions.KickPlayers,
 			Permissions.WarnPlayers,
 			Permissions.MutePlayers,
@@ -37,17 +37,21 @@ const roleCatalog = [
 		name: Roles.GameMaster,
 		description: 'In-game powers: teleport, give items, run events, view players.',
 		permissions: [
+			Permissions.TeleportPlayers,
+			Permissions.GiveItems,
+			Permissions.RunEvents,
+			Permissions.ViewPlayers,
 			Permissions.KickPlayers,
 			Permissions.WarnPlayers,
 			Permissions.MutePlayers,
-			Permissions.ViewPlayers,
+			Permissions.SuspendPlayers,
 			Permissions.SendAnnouncements
 		]
 	},
 	{
 		name: Roles.Developer,
 		description: 'Debug and diagnostic access plus content read access.',
-		permissions: [Permissions.ViewContent, Permissions.ViewPlayers]
+		permissions: [Permissions.DebugAccess, Permissions.ViewContent, Permissions.ViewPlayers]
 	},
 	{
 		name: Roles.ContentEditor,
