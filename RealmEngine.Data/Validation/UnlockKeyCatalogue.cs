@@ -92,6 +92,58 @@ public sealed class UnlockKeyCatalogue
     }
 
     /// <summary>
+    /// Returns a catalogue that also knows slugs one unlock type gains from a source outside the one the caller read.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The content-pack pipeline validates a whole pack at once, so a pack that defines quest <c>X</c> and hides a
+    /// location behind <c>quest:X</c> must resolve that gate. This is a merge, never a replacement: the set the caller
+    /// supplied came from the database, and the pack adds to it.
+    /// </para>
+    /// <para>
+    /// A family the caller did not supply stays absent. Adding a family here would turn "this caller cannot see
+    /// achievements" into "no achievement resolves" and report every achievement gate in the pack as broken — the
+    /// same reason <see cref="IsUnknown"/> treats a missing set as unchecked.
+    /// </para>
+    /// </remarks>
+    /// <param name="unlockType">The gate's <c>UnlockType</c>, e.g. <c>quest</c>.</param>
+    /// <param name="slugs">The slugs the other source declares for that type.</param>
+    /// <returns>The catalogue with those slugs added; this instance when the type is not content-gated, the family
+    /// was not supplied, or nothing new was declared.</returns>
+    public UnlockKeyCatalogue WithContent(string unlockType, IEnumerable<string> slugs)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(unlockType);
+        ArgumentNullException.ThrowIfNull(slugs);
+
+        if (!IsContentGated(unlockType) || !_byType.TryGetValue(unlockType, out var known))
+        {
+            return this;
+        }
+
+        var merged = new HashSet<string>(known, StringComparer.OrdinalIgnoreCase);
+        var added = 0;
+        foreach (var slug in slugs)
+        {
+            if (!string.IsNullOrWhiteSpace(slug) && merged.Add(slug))
+            {
+                added++;
+            }
+        }
+
+        if (added == 0)
+        {
+            return this;
+        }
+
+        var byType = new Dictionary<string, HashSet<string>>(_byType, StringComparer.OrdinalIgnoreCase)
+        {
+            [unlockType] = merged,
+        };
+
+        return new UnlockKeyCatalogue(byType);
+    }
+
+    /// <summary>
     /// Reports whether a gate's unlock type names content the player has to earn, as opposed to a skill check or a
     /// manual unlock, which carry their gate elsewhere.
     /// </summary>

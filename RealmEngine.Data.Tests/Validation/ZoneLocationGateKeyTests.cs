@@ -205,4 +205,60 @@ public class ZoneLocationGateKeyTests
         catalogue.IsUnknown("skill_check_active", "perception").Should().BeFalse();
         catalogue.IsUnknown("manual", "staff-hand").Should().BeFalse();
     }
+
+    [Fact]
+    public void A_catalogue_copy_keeps_the_unlock_families_the_caller_supplied()
+    {
+        // Arrange — the content-pack pipeline folds a pack's own slugs into the catalogue before validating it, and
+        // that copy carries every set. The gate catalogue has to travel with them: a copy that dropped it turned each
+        // supplied family into "not supplied", so the pack path blessed exactly the location gates this card reports.
+        var catalog = CatalogueWith(("quest", ["ashes-of-the-fen"]));
+
+        // Act
+        var copied = catalog.WithContent("zonelocation", ["relic-chamber"]);
+
+        // Assert
+        copied.UnlockKeys.IsUnknown("quest", "relic-chamber").Should().BeTrue();
+        copied.UnlockKeys.IsUnknown("quest", "ashes-of-the-fen").Should().BeFalse();
+        copied.Locations.Should().Contain("relic-chamber");
+    }
+
+    [Fact]
+    public void A_pack_quest_feeds_the_gate_catalogue_it_is_validated_against()
+    {
+        // Arrange — a self-contained pack may define the quest its own location is hidden behind, and that gate has
+        // to resolve. Merging the pack's quests must not empty the family either: the database's quests still count.
+        var catalog = CatalogueWith(("quest", ["ashes-of-the-fen"]));
+
+        // Act
+        var copied = catalog.WithContent("quest", ["pack-quest"]);
+
+        // Assert
+        copied.UnlockKeys.IsUnknown("quest", "pack-quest").Should().BeFalse();
+        copied.UnlockKeys.IsUnknown("quest", "ashes-of-the-fen").Should().BeFalse();
+        copied.UnlockKeys.IsUnknown("quest", "relic-chamber").Should().BeTrue();
+        catalog.UnlockKeys.IsUnknown("quest", "pack-quest").Should().BeTrue("the copy is a new catalogue");
+
+        // A family the caller supplied as empty — a database with no quests — is still a supplied family, so the
+        // pack's own quest resolves against it.
+        CatalogueWith(("quest", []))
+            .WithContent("quest", ["pack-quest"])
+            .UnlockKeys.IsUnknown("quest", "pack-quest").Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_pack_slug_does_not_make_an_unchecked_family_checked()
+    {
+        // Arrange — a catalogue that supplied no gate families is the "caller cannot see this content" case, e.g.
+        // achievements. Folding a pack's slugs in must not turn that silence into "nothing exists".
+        var catalog = CatalogueWith(("quest", ["ashes-of-the-fen"]));
+
+        // Act
+        var copied = catalog.WithContent("achievement", ["dev-achieve"]);
+
+        // Assert
+        copied.UnlockKeys.IsUnknown("achievement", "storm-watch-peak").Should().BeFalse();
+        ContentReferenceCatalog.Empty.WithContent("quest", ["pack-quest"])
+            .UnlockKeys.IsUnknown("quest", "pack-quest").Should().BeFalse();
+    }
 }

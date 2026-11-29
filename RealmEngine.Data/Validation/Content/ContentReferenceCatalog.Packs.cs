@@ -77,6 +77,14 @@ public sealed partial class ContentReferenceCatalog
     /// <param name="canonicalFamily">Canonical family key, already alias-folded.</param>
     /// <param name="value">The replacement set.</param>
     /// <returns>A new catalog.</returns>
+    /// <remarks>
+    /// Every set is carried over, <see cref="UnlockKeys"/> included: a copy that dropped it would make
+    /// <see cref="WithContent"/> reset the gate catalogue to "nothing supplied", and a pack's location gates would
+    /// then be validated as if the caller had never loaded quests and items at all.
+    /// That is why the quest and item families also feed the gate catalogue: a pack may define the very quest or item
+    /// its own location names, and a merge (never a replace) is what lets that legitimate gate resolve without
+    /// blessing one that names content nobody defines. A gate family the caller did not supply stays absent.
+    /// </remarks>
     private ContentReferenceCatalog Replace(string canonicalFamily, IReadOnlySet<string> value) => new()
     {
         Archetypes = canonicalFamily == "archetype" ? value : Archetypes,
@@ -90,6 +98,12 @@ public sealed partial class ContentReferenceCatalog
         Organizations = canonicalFamily == "organization" ? value : Organizations,
         Dialogues = canonicalFamily == "dialogue" ? value : Dialogues,
         Quests = canonicalFamily == "quest" ? value : Quests,
+        UnlockKeys = canonicalFamily switch
+        {
+            "quest" => UnlockKeys.WithContent("quest", value),
+            "item" => UnlockKeys.WithContent("item", value),
+            _ => UnlockKeys,
+        },
         NodeIdsByMap = NodeIdsByMap,
     };
 }

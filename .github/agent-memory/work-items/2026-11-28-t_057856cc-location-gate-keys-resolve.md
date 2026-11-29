@@ -37,6 +37,29 @@ Configured rather than assumed, on both surfaces:
 The catalogue defaults to `UnlockKeyCatalogue.None`, so a hand-built or `Empty` catalogue is silent, which is what
 `ContentReferenceCatalog.Empty` promises for every other set as well.
 
+## The pack path, where the rule nearly escaped again
+
+`ContentPackValidator` builds the catalogue from the database and then folds each pack family in through
+`ContentReferenceCatalog.WithContent` before validating a single entity. That copy (`Replace`) did not carry
+`UnlockKeys`, so every supplied family was reset to `None` and a pack's location gates were never checked — the
+`validate` dry run reported the two phantom gates shipped in `content/zonelocations/` (`deepest-chamber`,
+`collapsed-vault`) as clean. Fixed in the same copy step:
+
+- `Replace` carries `UnlockKeys` through, like every other set.
+- The `quest` and `item` families also feed the gate catalogue, because a self-contained pack may define the very
+  quest or item its own location names — without that, the fix would have traded a silent hole for a false positive
+  on a first-ever import. `UnlockKeyCatalogue.WithContent` is a **merge**, never a replace, and only into a family the
+  caller already supplied: an absent family stays unchecked rather than becoming "nothing exists".
+- Achievements stay unchecked on the pack surface, and deliberately so. `Veldrath.ContentPack` references only
+  `RealmEngine.Data`, so it cannot reach `AchievementService.KnownIds`; `ContentPackValidator` therefore calls
+  `LoadAsync(db, ct)` without the achievements overload. That is the card's "skipped for a type with no set" contract,
+  not a hole: a pack location gated on an achievement is left alone, and
+  `ContentPackTests.A_pack_location_gated_on_an_achievement_is_left_unchecked` pins it.
+
+Measured after the fix: `dotnet run --project Veldrath.ContentPack -- validate content/` → 83 entities in 24 pack
+files, **0 errors, 7 warnings** — the five pre-existing `spawn_pool_empty` ones plus `unlock_key_unknown` for
+`collapsed-vault` and `deepest-chamber`. All warnings, so the shipped packs still validate and import.
+
 ## Why the location surface rather than the map save path
 
 Location traits are authored through `/api/content/zonelocation`, and that write path is the only place a bad key can
@@ -58,6 +81,16 @@ slug exists") without pretending the door never opens.
 exactly the ten shipped keys — the same ten the node ratchet lists, seven quest, one item, two achievement — and
 authoring any one of them now fails the test until its line is deleted. The seeded `skill_check_active:perception`
 gate stays out of the list, which is the pin that the type guard works.
+
+Negative controls run in this worktree (each restored afterwards, `git status --porcelain` clean before the commit):
+
+| Control | Result |
+|---|---|
+| a seeded location key renamed to `<key>-phantom` | `SeededContentValidationTests` location ratchet fails |
+| an allowlisted location key given real content | the same ratchet fails (the exact-list pin holds in both directions) |
+| the content-gated guard deleted in `UnlockKeyCatalogue.IsUnknown` | location and node skill-check tests both fail |
+| `UnlockKeys` dropped from `ContentReferenceCatalog.Replace` | the two catalogue-copy tests and the pack phantom-gate test fail |
+| the pack's quests no longer merged into the gate catalogue | `A_pack_quest_feeds_the_gate_catalogue_it_is_validated_against` and `A_pack_location_gated_on_a_quest_the_same_pack_defines_is_accepted` fail |
 
 ## Not in this card
 
