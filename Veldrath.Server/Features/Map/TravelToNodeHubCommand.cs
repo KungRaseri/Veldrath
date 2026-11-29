@@ -61,6 +61,21 @@ public record TravelToNodeHubResult
     public string? LocationSlug { get; init; }
 
     /// <summary>
+    /// Gets the node the destination *declared* as this hop's arrival — the exit node's target, or the destination
+    /// map's entry node — which is where the character would have stood before the edge-location rule. It equals
+    /// <see cref="NodeId"/> whenever no road was resolved, so a client that highlighted the declared arrival keeps a
+    /// node to highlight.
+    /// </summary>
+    public string? ArrivalNodeId { get; init; }
+
+    /// <summary>
+    /// Gets the location the character landed on because its own road leaves toward the map they came from, or
+    /// <see langword="null"/> when the landing is the declared arrival (a region board, a one-way road into the
+    /// zone, or a road this character may not see).
+    /// </summary>
+    public string? EdgeLocationSlug { get; init; }
+
+    /// <summary>
     /// Gets the SignalR group the character is now scoped to. It equals the shared zone scope for a public
     /// location, and the run's own scope when the location is instanced, so the hub knows whether to move
     /// the connection between groups.
@@ -246,6 +261,7 @@ public class TravelToNodeHubCommandHandler
                 Message = $"Already at {selectedNode.DisplayName}.",
                 ZoneId = hereZoneId,
                 LocationSlug = hereLocationSlug,
+                ArrivalNodeId = selectedNode.Id,
                 ZoneGroup = hereGroup,
                 ZoneInstanceId = hereInstanceId,
                 LocationTypeKey = hereLocation?.TypeKey,
@@ -275,6 +291,8 @@ public class TravelToNodeHubCommandHandler
 
         var destinationMap = map;
         var destinationNode = selectedNode;
+        var declaredArrivalNode = selectedNode;
+        var edgeLocationSlug = (string?)null;
         var mapChanged = false;
 
         if (!string.IsNullOrWhiteSpace(selectedNode.TargetMapId))
@@ -294,11 +312,29 @@ public class TravelToNodeHubCommandHandler
             if (targetNode is null)
                 return Fail($"Destination node '{targetNodeId}' does not exist on map '{targetMap.Id}'");
 
-            if (!IsVisible(targetNode, unlockedSlugs, currentNodeId: null))
-                return Fail($"Destination '{targetNode.DisplayName}' has not been discovered");
+            // A character entering a zone walks in on the road that leaves it, so the landing is the location the
+            // destination's own connection row departs from, toward the map the traveller came from — not the node
+            // a door declares. A door names the zone's default ingress, which is where a character is *placed*; a
+            // traveller who landed there would stand inside the zone having skipped the road they came in on, and
+            // the map would light up a place they did not walk to. Entering a region is unchanged: a region board
+            // is one node and that node is the landing.
+            var landedOnRoad = EdgeLanding.Resolve(
+                targetMap,
+                map,
+                candidate => IsVisible(candidate, unlockedSlugs, currentNodeId: null));
+
+            var arrival = landedOnRoad ?? targetNode;
+
+            // The visibility gate belongs to the node actually landed on. It used to run against the declared
+            // target only, which is why a zone whose default ingress is a hidden staging point (Crestfall's camp)
+            // refused every traveller coming in from the region board, even though the road in is a public square.
+            if (!IsVisible(arrival, unlockedSlugs, currentNodeId: null))
+                return Fail($"Destination '{arrival.DisplayName}' has not been discovered");
 
             destinationMap = targetMap;
-            destinationNode = targetNode;
+            destinationNode = arrival;
+            declaredArrivalNode = targetNode;
+            edgeLocationSlug = landedOnRoad?.RefId;
             mapChanged = true;
         }
 
@@ -370,10 +406,12 @@ public class TravelToNodeHubCommandHandler
             : [];
 
         _logger.LogInformation(
-            "Character {CharacterIdPrefix} travelled to {MapId}/{NodeId} (map changed: {MapChanged})",
+            "Character {CharacterIdPrefix} travelled to {MapId}/{NodeId} (declared arrival {ArrivalNodeId}, road {EdgeLocationSlug}, map changed: {MapChanged})",
             request.CharacterId.ToString()[..8],
             destinationMap.Id,
             destinationNode.Id,
+            declaredArrivalNode.Id,
+            edgeLocationSlug ?? "-",
             mapChanged);
 
         var message = mapChanged
@@ -391,6 +429,8 @@ public class TravelToNodeHubCommandHandler
             ZoneId = zoneId,
             RegionId = regionId,
             LocationSlug = locationSlug,
+            ArrivalNodeId = declaredArrivalNode.Id,
+            EdgeLocationSlug = edgeLocationSlug,
             ZoneGroup = effectiveGroup,
             ZoneInstanceId = instanceId,
             ClearedLocations = clearedLocations,
@@ -571,4 +611,96 @@ public class TravelToNodeHubCommandHandler
 
     private static TravelToNodeHubResult Fail(string message) =>
         new() { Success = false, ErrorMessage = message };
+}
+
+/// <summary>
+/// Resolves the road a traveller comes in on: the location whose own connection row leaves the destination toward
+/// the map the traveller came from.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The derivation in <c>MapGraphSeeder</c> draws a zone's road out as a door plus a walk edge from the location the
+/// row leaves from (<c>zone:&lt;zone&gt;:location:&lt;slug&gt;</c> → <c>zone:&lt;zone&gt;:exit:zone:&lt;target&gt;</c>
+/// or <c>…:exit:region:&lt;target&gt;</c>). The same edge read backwards is the row that leads back to the origin, so
+/// the landing needs no connection-table repository: the graph already carries it.
+/// </para>
+/// <para>
+/// The rule deliberately returns <see langword="null"/> rather than guessing — the caller then keeps the destination's
+/// declared arrival — for a region board (one node, nothing to walk in on), for a one-way road into the zone (no row
+/// leaves toward the origin), and for a road the character may not see. A hidden road keeps its existing visibility
+/// behaviour: it is a landing only for a character whose unlocks already let them stand there, exactly as
+/// <c>TravelToNodeHubCommand</c> judges any hidden destination.
+/// </para>
+/// <para>
+/// Shared with <see cref="GetMapGraphHubCommandHandler"/> on purpose: the map the client draws has to name the node
+/// travel actually lands on, or the map and the world disagree again.
+/// </para>
+/// </remarks>
+internal static class EdgeLanding
+{
+    /// <summary>Finds the location that leads out of <paramref name="destination"/> toward <paramref name="source"/>.</summary>
+    /// <param name="destination">Graph being entered. Only a zone board has roads a character walks in on.</param>
+    /// <param name="source">Graph being left, whose owner slug names the origin zone or region.</param>
+    /// <param name="isVisible">Whether the character may stand on the candidate location.</param>
+    /// <returns>The landing location node, or <see langword="null"/> when the declared arrival stands.</returns>
+    internal static MapNodeEntry? Resolve(
+        MapGraph destination,
+        MapGraph source,
+        Func<MapNodeEntry, bool> isVisible)
+    {
+        if (destination.MapType != MapType.Zone)
+            return null;
+
+        MapNodeType doorType;
+        MapEdgeType edgeType;
+
+        switch (source.MapType)
+        {
+            case MapType.Zone:
+                doorType = MapNodeType.ZoneExit;
+                edgeType = MapEdgeType.ExitToZone;
+                break;
+            case MapType.Region:
+                doorType = MapNodeType.RegionExit;
+                edgeType = MapEdgeType.ExitToRegion;
+                break;
+            default:
+                // An interior board's roads are rooms, not zone borders; there is no edge location to resolve.
+                return null;
+        }
+
+        var doorsLeavingForTheOrigin = destination.Nodes
+            .Where(node =>
+                node.NodeType == doorType &&
+                string.Equals(node.RefId, source.OwnerId, StringComparison.Ordinal))
+            .Select(node => node.Id)
+            .ToHashSet(StringComparer.Ordinal);
+
+        if (doorsLeavingForTheOrigin.Count == 0)
+            return null;
+
+        var nodesById = destination.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
+
+        var landing = destination.Edges
+            .Where(edge =>
+            {
+                if (edge.EdgeType != edgeType ||
+                    !edge.IsTraversable ||
+                    edge.IsHidden ||
+                    !doorsLeavingForTheOrigin.Contains(edge.ToNodeId))
+                {
+                    return false;
+                }
+
+                return nodesById.TryGetValue(edge.FromNodeId, out var origin) && origin.NodeType == MapNodeType.Location;
+            })
+            .Select(edge => nodesById[edge.FromNodeId])
+            // More than one road may leave a zone toward the same neighbour. Pick the board's first by the order the
+            // derivation gives it, so the same journey always lands in the same place.
+            .OrderBy(node => node.SortOrder)
+            .ThenBy(node => node.Id, StringComparer.Ordinal)
+            .FirstOrDefault();
+
+        return landing is not null && isVisible(landing) ? landing : null;
+    }
 }

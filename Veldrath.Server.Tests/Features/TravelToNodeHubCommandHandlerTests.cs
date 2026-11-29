@@ -29,6 +29,11 @@ public class TravelToNodeHubCommandHandlerTests
     private const string GrevenmireMapId = "zone:grevenmire";
     private const string MireExitNodeId = "zone:crestfall:exit:zone:grevenmire";
     private const string MireCrossingNodeId = "zone:grevenmire:location:mire-crossing";
+    private const string DrovewayRoadNodeId = "zone:the-droveway:location:weathered-waypost";
+    private const string DrovewayRoadBackDoorId = "zone:the-droveway:exit:zone:crestfall";
+    private const string RegionMapId = "region:varenmark";
+    private const string RegionNodeId = "region:varenmark";
+    private const string RegionExitNodeId = "zone:crestfall:exit:region:varenmark";
 
     [Fact]
     public async Task Handle_ReturnsError_WhenCharacterIdIsEmpty()
@@ -453,6 +458,190 @@ public class TravelToNodeHubCommandHandlerTests
             It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    [Fact]
+    public async Task Handle_Lands_On_The_Road_The_Zone_Leaves_By_When_The_Traveller_Came_From_Another_Zone()
+    {
+        var store = new FakeEnemyInstanceStore();
+        var (handler, mapRepo, characterRepo, _, _, zoneRepo, locationRepo, _) = MakeHandler(enemyStore: store);
+
+        mapRepo.Setup(r => r.GetOutgoingEdgesAsync(
+                ZoneMapId, SquareNodeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([Edge(SquareNodeId, ExitNodeId)]);
+        mapRepo.Setup(r => r.GetMapAsync(TargetZoneMapId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DrovewayGraph());
+        zoneRepo.Setup(r => r.GetByIdAsync("the-droveway"))
+            .ReturnsAsync(new Zone
+            {
+                Id = "the-droveway",
+                Name = "The Droveway",
+                RegionId = "varenmark",
+                Type = ZoneType.Wilderness,
+            });
+        locationRepo.Setup(r => r.GetBySlugAsync("weathered-waypost"))
+            .ReturnsAsync(new ZoneLocationEntry(
+                "weathered-waypost",
+                "The Weathered Waypost",
+                "locations",
+                "the-droveway",
+                100,
+                null,
+                null,
+                ActorPool: []));
+
+        var result = await handler.Handle(
+            new TravelToNodeHubCommand(CharacterId, ZoneMapId, ExitNodeId),
+            CancellationToken.None);
+
+        result.Success.Should().BeTrue();
+        result.MapId.Should().Be(TargetZoneMapId);
+        result.NodeId.Should().Be(DrovewayRoadNodeId, "the road into the zone from Crestfall leaves from the waypost");
+        result.NodeType.Should().Be("Location");
+        result.LocationSlug.Should().Be("weathered-waypost");
+        result.EdgeLocationSlug.Should().Be("weathered-waypost");
+        result.ArrivalNodeId.Should().Be(TargetEntryNodeId, "the door's own target stays populated");
+        result.Message.Should().Contain("The Weathered Waypost");
+
+        // The map and the world agree: the placement writes name the road that was landed on, not the zone default.
+        characterRepo.Verify(r => r.UpdateMapPositionAsync(
+            CharacterId,
+            TargetZoneMapId,
+            DrovewayRoadNodeId,
+            "the-droveway",
+            "weathered-waypost",
+            It.IsAny<CancellationToken>()), Times.Once);
+
+        // So do the arrival's side effects: the roster is keyed to the location actually landed on.
+        store.RosterRequests.Should().Equal(("zone:the-droveway_normal", "weathered-waypost"));
+    }
+
+    [Fact]
+    public async Task Handle_Keeps_The_Declared_Arrival_When_The_Road_Back_Is_Hidden()
+    {
+        var (handler, mapRepo, characterRepo, _, _, zoneRepo, _, _) = MakeHandler();
+
+        mapRepo.Setup(r => r.GetOutgoingEdgesAsync(
+                ZoneMapId, SquareNodeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([Edge(SquareNodeId, ExitNodeId)]);
+        mapRepo.Setup(r => r.GetMapAsync(TargetZoneMapId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DrovewayGraph(roadHidden: true));
+        zoneRepo.Setup(r => r.GetByIdAsync("the-droveway"))
+            .ReturnsAsync(new Zone
+            {
+                Id = "the-droveway",
+                Name = "The Droveway",
+                RegionId = "varenmark",
+                Type = ZoneType.Wilderness,
+            });
+
+        var result = await handler.Handle(
+            new TravelToNodeHubCommand(CharacterId, ZoneMapId, ExitNodeId),
+            CancellationToken.None);
+
+        result.Success.Should().BeTrue("the declared arrival is visible, so the crossing is still allowed");
+        result.NodeId.Should().Be(TargetEntryNodeId);
+        result.EdgeLocationSlug.Should().BeNull("a hidden road keeps its visibility behaviour: no unlock, no landing");
+        result.ArrivalNodeId.Should().Be(TargetEntryNodeId);
+
+        characterRepo.Verify(r => r.UpdateMapPositionAsync(
+            CharacterId,
+            TargetZoneMapId,
+            TargetEntryNodeId,
+            "the-droveway",
+            null,
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Handle_Lands_On_A_Hidden_Road_When_The_Character_Has_Unlocked_It()
+    {
+        var (handler, mapRepo, _, unlockedRepo, _, zoneRepo, _, _) = MakeHandler();
+
+        unlockedRepo.Setup(r => r.GetUnlockedSlugsAsync(CharacterId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<string>(StringComparer.Ordinal) { "weathered-waypost" });
+        mapRepo.Setup(r => r.GetOutgoingEdgesAsync(
+                ZoneMapId, SquareNodeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([Edge(SquareNodeId, ExitNodeId)]);
+        mapRepo.Setup(r => r.GetMapAsync(TargetZoneMapId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DrovewayGraph(roadHidden: true));
+        zoneRepo.Setup(r => r.GetByIdAsync("the-droveway"))
+            .ReturnsAsync(new Zone
+            {
+                Id = "the-droveway",
+                Name = "The Droveway",
+                RegionId = "varenmark",
+                Type = ZoneType.Wilderness,
+            });
+
+        var result = await handler.Handle(
+            new TravelToNodeHubCommand(CharacterId, ZoneMapId, ExitNodeId),
+            CancellationToken.None);
+
+        result.Success.Should().BeTrue();
+        result.NodeId.Should().Be(DrovewayRoadNodeId);
+        result.EdgeLocationSlug.Should().Be("weathered-waypost");
+    }
+
+    [Fact]
+    public async Task Handle_Refuses_A_Hidden_Declared_Arrival_When_No_Road_Leads_Back()
+    {
+        var (handler, mapRepo, _, _, _, zoneRepo, _, _) = MakeHandler();
+
+        mapRepo.Setup(r => r.GetOutgoingEdgesAsync(
+                ZoneMapId, SquareNodeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([Edge(SquareNodeId, ExitNodeId)]);
+        mapRepo.Setup(r => r.GetMapAsync(TargetZoneMapId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DrovewayGraph(withRoadBack: false, arrivalHidden: true));
+        zoneRepo.Setup(r => r.GetByIdAsync("the-droveway"))
+            .ReturnsAsync(new Zone
+            {
+                Id = "the-droveway",
+                Name = "The Droveway",
+                RegionId = "varenmark",
+                Type = ZoneType.Wilderness,
+            });
+
+        var result = await handler.Handle(
+            new TravelToNodeHubCommand(CharacterId, ZoneMapId, ExitNodeId),
+            CancellationToken.None);
+
+        result.Success.Should().BeFalse("with no road to land on, a hidden arrival is still refused");
+        result.ErrorMessage.Should().Contain("has not been discovered");
+    }
+
+    [Fact]
+    public async Task Handle_Lands_On_The_Region_Node_When_The_Traveller_Enters_A_Region()
+    {
+        var (handler, mapRepo, characterRepo, _, _, _, _, _) = MakeHandler();
+
+        mapRepo.Setup(r => r.GetOutgoingEdgesAsync(
+                ZoneMapId, SquareNodeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([Edge(SquareNodeId, RegionExitNodeId)]);
+        mapRepo.Setup(r => r.GetMapAsync(RegionMapId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(RegionGraph());
+
+        var result = await handler.Handle(
+            new TravelToNodeHubCommand(CharacterId, ZoneMapId, RegionExitNodeId),
+            CancellationToken.None);
+
+        result.Success.Should().BeTrue();
+        result.MapId.Should().Be(RegionMapId);
+        result.NodeId.Should().Be(RegionNodeId);
+        result.NodeType.Should().Be("EntryPoint");
+        result.LocationSlug.Should().BeNull();
+        result.EdgeLocationSlug.Should().BeNull("a region board is one node, so there is no road to resolve");
+        result.ArrivalNodeId.Should().Be(RegionNodeId);
+        result.ZoneId.Should().BeNull("the character left every zone behind");
+        result.RegionId.Should().Be("varenmark");
+
+        characterRepo.Verify(r => r.UpdateMapPositionAsync(
+            CharacterId,
+            RegionMapId,
+            RegionNodeId,
+            null,
+            null,
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     private static (TravelToNodeHubCommandHandler Handler,
         Mock<IMapGraphRepository> MapRepo,
         Mock<ICharacterRepository> CharacterRepo,
@@ -610,6 +799,16 @@ public class TravelToNodeHubCommandHandlerTests
                     targetNodeId: MireCrossingNodeId,
                     layoutX: 14,
                     layoutY: 2),
+                Node(
+                    RegionExitNodeId,
+                    MapNodeType.RegionExit,
+                    "varenmark",
+                    "Road to Varenmark",
+                    isExitPoint: true,
+                    targetMapId: RegionMapId,
+                    targetNodeId: RegionNodeId,
+                    layoutX: 18,
+                    layoutY: 2),
             ],
             [
                 Edge(EntryNodeId, SquareNodeId),
@@ -617,6 +816,7 @@ public class TravelToNodeHubCommandHandlerTests
                 Edge(SquareNodeId, SecretNodeId),
                 Edge(SquareNodeId, ExitNodeId),
                 Edge(SquareNodeId, MireExitNodeId),
+                Edge(SquareNodeId, RegionExitNodeId),
             ]);
 
     /// <summary>
@@ -667,6 +867,84 @@ public class TravelToNodeHubCommandHandlerTests
             ],
             []);
 
+    /// <summary>
+    /// The far side of a zone border, carrying its own way back: the Droveway's row toward Crestfall leaves from the
+    /// weathered waypost, so that is the location a character arriving from Crestfall walks in on.
+    /// </summary>
+    private static MapGraph DrovewayGraph(
+        bool withRoadBack = true,
+        bool roadHidden = false,
+        bool arrivalHidden = false)
+    {
+        var arrival = Node(
+            TargetEntryNodeId,
+            MapNodeType.EntryPoint,
+            null,
+            "Arrival",
+            isEntryPoint: true,
+            isHidden: arrivalHidden,
+            layoutX: 4,
+            layoutY: 4,
+            mapId: TargetZoneMapId);
+
+        var road = Node(
+            DrovewayRoadNodeId,
+            MapNodeType.Location,
+            "weathered-waypost",
+            "The Weathered Waypost",
+            isHidden: roadHidden,
+            layoutX: 6,
+            layoutY: 6,
+            mapId: TargetZoneMapId);
+
+        var wayBack = Node(
+            DrovewayRoadBackDoorId,
+            MapNodeType.ZoneExit,
+            "crestfall",
+            "Road to Crestfall",
+            isExitPoint: true,
+            targetMapId: ZoneMapId,
+            targetNodeId: SquareNodeId,
+            layoutX: 6,
+            layoutY: 2,
+            mapId: TargetZoneMapId);
+
+        return new MapGraph(
+            TargetZoneMapId,
+            MapType.Zone,
+            "the-droveway",
+            "The Droveway",
+            "An old cattle track.",
+            TargetEntryNodeId,
+            [arrival, road, wayBack],
+            withRoadBack
+                ? [Edge(road.Id, wayBack.Id, TargetZoneMapId, MapEdgeType.ExitToZone)]
+                : []);
+    }
+
+    /// <summary>The region board Crestfall belongs to: one node, plus the marker that stands for the town.</summary>
+    private static MapGraph RegionGraph() =>
+        new(
+            RegionMapId,
+            MapType.Region,
+            "varenmark",
+            "Varenmark",
+            "A wide river country.",
+            RegionNodeId,
+            [
+                Node(RegionNodeId, MapNodeType.EntryPoint, "varenmark", "Varenmark", isEntryPoint: true, mapId: RegionMapId),
+                Node(
+                    "region:varenmark:zone:crestfall",
+                    MapNodeType.Zone,
+                    "crestfall",
+                    "Crestfall",
+                    targetMapId: ZoneMapId,
+                    layoutX: 2,
+                    layoutY: 2,
+                    mapId: RegionMapId),
+            ],
+            []);
+
     private static MapNodeEntry Node(
         string id,
         MapNodeType nodeType,
@@ -678,10 +956,11 @@ public class TravelToNodeHubCommandHandlerTests
         string? targetNodeId = null,
         bool isHidden = false,
         int? layoutX = null,
-        int? layoutY = null) =>
+        int? layoutY = null,
+        string mapId = ZoneMapId) =>
         new(
             id,
-            ZoneMapId,
+            mapId,
             nodeType,
             refId,
             displayName,
@@ -699,14 +978,18 @@ public class TravelToNodeHubCommandHandlerTests
             DiscoverThreshold: isHidden ? 5 : null,
             SortOrder: 0);
 
-    private static MapEdgeEntry Edge(string fromNodeId, string toNodeId) =>
+    private static MapEdgeEntry Edge(
+        string fromNodeId,
+        string toNodeId,
+        string mapId = ZoneMapId,
+        MapEdgeType edgeType = MapEdgeType.Walk) =>
         new(
             Guid.NewGuid(),
-            ZoneMapId,
+            mapId,
             fromNodeId,
             toNodeId,
             MapDirection.North,
-            MapEdgeType.Walk,
+            edgeType,
             Label: null,
             IsTraversable: true,
             IsHidden: false);
