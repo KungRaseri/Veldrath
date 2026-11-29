@@ -302,14 +302,10 @@ public class TravelToNodeHubCommandHandler
             .PlanAsync(originMap, currentNode, map, selectedNode, cancellationToken);
 
         if (route.Outcome == TravelRouteOutcome.Blocked)
-        {
-            return Fail(
-                $"The path to '{selectedNode.DisplayName}' is blocked at " +
-                $"'{route.Blocker!.Node.DisplayName}': {route.Blocker.Requirement}.");
-        }
+            return Fail(TravelRefusal.Blocked(selectedNode.DisplayName, route.Blocker!));
 
         if (route.Outcome == TravelRouteOutcome.NoPath)
-            return Fail($"There is no path from '{currentNode.DisplayName}' to '{selectedNode.DisplayName}'");
+            return Fail(TravelRefusal.NoPath(currentNode.DisplayName, selectedNode.DisplayName));
 
         var path = route.Waypoints.Select(waypoint => waypoint.Node.Id).ToList();
 
@@ -672,6 +668,50 @@ internal sealed record TravelRoute(
     TravelBlocker? Blocker);
 
 /// <summary>
+/// Where travel can actually arrive on one board, and the sentence the rest of it would be refused with.
+/// </summary>
+/// <param name="ReachableNodeIds">Ids of the board's nodes a journey from the character's own node may arrive at.</param>
+/// <param name="UnreachableReasons">
+/// The refusal travel would answer with, keyed by node id, for the visible nodes no legal route reaches.
+/// </param>
+internal sealed record TravelReachability(
+    IReadOnlyList<string> ReachableNodeIds,
+    IReadOnlyDictionary<string, string> UnreachableReasons)
+{
+    /// <summary>
+    /// Nothing is marked reachable — what a board the character is not standing on reports, because travel from it
+    /// cannot be planned.
+    /// </summary>
+    internal static TravelReachability None { get; } =
+        new([], new Dictionary<string, string>(StringComparer.Ordinal));
+}
+
+/// <summary>
+/// The two sentences a refused journey is reported with.
+/// </summary>
+/// <remarks>
+/// Shared with <c>GetMapGraphHubCommandHandler</c> on purpose: the map explains a disabled control with the same
+/// words the walk refuses with, so a player reads one refusal, not two versions of it.
+/// </remarks>
+internal static class TravelRefusal
+{
+    /// <summary>A route exists, but a node on it will not let the character pass.</summary>
+    /// <param name="destinationName">Display name of the node being travelled to.</param>
+    /// <param name="blocker">The node that refused passage, and the requirement that failed there.</param>
+    /// <returns>The refusal text.</returns>
+    internal static string Blocked(string destinationName, TravelBlocker blocker) =>
+        $"The path to '{destinationName}' is blocked at " +
+        $"'{blocker.Node.DisplayName}': {blocker.Requirement}.";
+
+    /// <summary>No directed route joins the two nodes, whatever the character is allowed to pass.</summary>
+    /// <param name="originName">Display name of the node the character stands on.</param>
+    /// <param name="destinationName">Display name of the node being travelled to.</param>
+    /// <returns>The refusal text.</returns>
+    internal static string NoPath(string originName, string destinationName) =>
+        $"There is no path from '{originName}' to '{destinationName}'";
+}
+
+/// <summary>
 /// Plans a journey over the derived map graph: a breadth-first route from the character's own node to the requested
 /// node, following traversable edges in their declared direction and applying the arrival rule to every door.
 /// </summary>
@@ -947,6 +987,94 @@ internal sealed class TravelRoutePlanner
         }
 
         return enrolled ? null : "it is an instanced location the character has no open run inside";
+    }
+
+    /// <summary>
+    /// Walks the graph once from the character's own node and reports every node of <paramref name="board"/> the
+    /// walk may arrive at, plus the refusal travel would answer with for the rest.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This is the same search <see cref="PlanAsync"/> runs, run once instead of once per destination: breadth-first
+    /// over traversable edges in their declared direction, continuing past a node only when
+    /// <see cref="RefusalAsync"/> lets the character stand on it. A node one step beyond a node the walk passed is
+    /// reachable even when that node itself refuses passage, because a destination is exempt from the passage rule
+    /// exactly as it is in <see cref="PlanAsync"/>; only the nodes a journey walks <em>through</em> have to be legal.
+    /// </para>
+    /// <para>
+    /// A visible node the walk never reaches is then asked about with <see cref="PlanAsync"/>, so the reason it is
+    /// refused is the sentence travel itself would give — never a second, client-side guess at why.
+    /// </para>
+    /// </remarks>
+    /// <param name="board">Board whose nodes are reported, normally the one the character stands on.</param>
+    /// <param name="origin">Node the character stands on.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The reachable node ids and the refusal wording for the rest.</returns>
+    internal async Task<TravelReachability> ReachabilityAsync(
+        MapGraph board,
+        MapNodeEntry origin,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(board);
+        ArgumentNullException.ThrowIfNull(origin);
+
+        Remember(board.Id, board);
+
+        var reachable = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { origin.Id };
+        var visited = new HashSet<string>(StringComparer.Ordinal) { Key(board.Id, origin.Id) };
+        var queue = new Queue<TravelWaypoint>();
+        queue.Enqueue(new TravelWaypoint(board, origin));
+
+        while (queue.Count > 0)
+        {
+            var here = queue.Dequeue();
+
+            foreach (var next in await SuccessorsAsync(here, cancellationToken))
+            {
+                // A successor of a node the walk stands on is a destination travel may name, so it is reachable even
+                // though the walk only continues through the ones that pass. Only visible ones belong in the answer:
+                // the map that carries this set never draws a node the character cannot see.
+                if (string.Equals(next.Map.Id, board.Id, StringComparison.OrdinalIgnoreCase) &&
+                    IsVisible(next.Node, _unlocked, origin.Id))
+                {
+                    reachable.Add(next.Node.Id);
+                }
+
+                if (!visited.Add(Key(next.Map.Id, next.Node.Id)))
+                    continue;
+
+                if (await RefusalAsync(next, cancellationToken) is not null)
+                    continue;
+
+                queue.Enqueue(next);
+            }
+        }
+
+        var reasons = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (var node in board.Nodes)
+        {
+            if (reachable.Contains(node.Id) || !IsVisible(node, _unlocked, origin.Id))
+                continue;
+
+            // The authoritative answer for one node, so the reason is travel's own sentence.
+            var route = await PlanAsync(board, origin, board, node, cancellationToken);
+
+            if (route.Outcome == TravelRouteOutcome.Found)
+            {
+                reachable.Add(node.Id);
+                continue;
+            }
+
+            reasons[node.Id] = route.Outcome == TravelRouteOutcome.Blocked
+                ? TravelRefusal.Blocked(node.DisplayName, route.Blocker!)
+                : TravelRefusal.NoPath(origin.DisplayName, node.DisplayName);
+        }
+
+        // The node the character stands on is not a destination; the walk starts there.
+        reachable.Remove(origin.Id);
+
+        return new TravelReachability([.. reachable], reasons);
     }
 
     /// <summary>Reads a board, caching the miss as well as the hit.</summary>

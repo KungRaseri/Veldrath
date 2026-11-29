@@ -6,6 +6,7 @@ using RealmEngine.Shared.Models;
 using Veldrath.Contracts.Map;
 using Veldrath.Server.Data.Repositories;
 using Veldrath.Server.Features.Map;
+using Veldrath.Server.Features.Zones;
 using CharacterEntity = Veldrath.Server.Data.Entities.Character;
 
 namespace Veldrath.Server.Tests.Features;
@@ -19,6 +20,10 @@ public class GetMapGraphHubCommandHandlerTests
     private const string EntryNodeId = "zone:crestfall:entry";
     private const string SquareNodeId = "zone:crestfall:location:crestfall-square";
     private const string SecretNodeId = "zone:crestfall:location:secret-location";
+    private const string MarketNodeId = "zone:crestfall:location:the-market";
+    private const string TempleNodeId = "zone:crestfall:location:the-temple";
+    private const string LockedGateNodeId = "zone:crestfall:location:sealed-gate";
+    private const string VaultNodeId = "zone:crestfall:location:the-vault";
     private const string ExitNodeId = "zone:crestfall:exit:zone:the-droveway";
     private const string RegionDoorNodeId = "zone:crestfall:exit:region:varenmark";
     private const string DrovewayMapId = "zone:the-droveway";
@@ -277,6 +282,69 @@ public class GetMapGraphHubCommandHandlerTests
         result.Map!.Nodes.Single(n => n.Id == RegionDoorNodeId).TargetNodeId.Should().Be(RegionNodeId);
     }
 
+    [Fact]
+    public async Task Handle_Marks_A_Destination_Two_Walks_Away_Reachable()
+    {
+        var (handler, mapRepo, _, _) = MakeHandler();
+        mapRepo.Setup(r => r.GetMapAsync(CrestfallMapId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(MakeGraph());
+
+        var result = await handler.Handle(
+            new GetMapGraphHubCommand(CharacterId),
+            CancellationToken.None);
+
+        result.Success.Should().BeTrue(result.ErrorMessage);
+        // The character stands on the square: the market is one walk away and the temple two, with no edge joining the
+        // square to it. Both are reachable, so the client can offer the whole route instead of only the first step.
+        result.ReachableNodeIds.Should().Contain(MarketNodeId);
+        result.ReachableNodeIds.Should().Contain(TempleNodeId);
+        result.ReachableNodeIds.Should().Contain(ExitNodeId, "a door is reachable by the one edge that leads to it");
+        result.UnreachableReasons.Should().NotContainKey(TempleNodeId);
+    }
+
+    [Fact]
+    public async Task Handle_Refuses_A_Destination_Whose_Only_Route_Crosses_A_Locked_Road()
+    {
+        var (handler, mapRepo, _, _) = MakeHandler();
+        mapRepo.Setup(r => r.GetMapAsync(CrestfallMapId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(MakeGraph());
+
+        var result = await handler.Handle(
+            new GetMapGraphHubCommand(CharacterId),
+            CancellationToken.None);
+
+        // The Vault is visible, but its only road runs through the Sealed Gate, which is hidden behind a quest the
+        // character has not finished. The map must not offer the walk, and must explain it in travel's own words.
+        result.Map!.Nodes.Should().Contain(n => n.Id == VaultNodeId);
+        result.ReachableNodeIds.Should().NotContain(VaultNodeId);
+        result.UnreachableReasons.Should().ContainKey(VaultNodeId);
+        result.UnreachableReasons[VaultNodeId].Should().Be(
+            "The path to 'The Vault' is blocked at 'The Sealed Gate': it is locked behind quest 'sealed-passage'.");
+    }
+
+    [Fact]
+    public async Task Handle_Leaves_Reachability_Empty_For_A_Board_The_Character_Does_Not_Stand_On()
+    {
+        var (handler, mapRepo, _, _) = MakeHandler(character =>
+        {
+            character.CurrentMapId = "zone:other";
+            character.CurrentNodeId = "zone:other:entry";
+        });
+        mapRepo.Setup(r => r.GetMapAsync(CrestfallMapId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(MakeGraph());
+
+        var result = await handler.Handle(
+            new GetMapGraphHubCommand(CharacterId, CrestfallMapId),
+            CancellationToken.None);
+
+        // Browsing another board reports its entry node as current, while travel from it would start wherever the
+        // character really stands. Nothing on that board may be advertised as reachable.
+        result.Success.Should().BeTrue(result.ErrorMessage);
+        result.Map!.Nodes.Should().NotBeEmpty();
+        result.ReachableNodeIds.Should().BeEmpty();
+        result.UnreachableReasons.Should().BeEmpty();
+    }
+
     private static (GetMapGraphHubCommandHandler Handler,
         Mock<IMapGraphRepository> MapRepo,
         Mock<ICharacterRepository> CharacterRepo,
@@ -296,6 +364,8 @@ public class GetMapGraphHubCommandHandlerTests
         var mapRepo = new Mock<IMapGraphRepository>();
         var characterRepo = new Mock<ICharacterRepository>();
         var unlockedRepo = new Mock<ICharacterUnlockedLocationRepository>();
+        var locationRepo = new Mock<IZoneLocationRepository>();
+        var instances = new Mock<IZoneInstanceService>();
 
         characterRepo.Setup(r => r.GetByIdAsync(character.Id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(character);
@@ -308,6 +378,8 @@ public class GetMapGraphHubCommandHandlerTests
             mapRepo.Object,
             characterRepo.Object,
             unlockedRepo.Object,
+            locationRepo.Object,
+            instances.Object,
             NullLogger<GetMapGraphHubCommandHandler>.Instance);
 
         return (handler, mapRepo, characterRepo, unlockedRepo);
@@ -370,6 +442,47 @@ public class GetMapGraphHubCommandHandlerTests
             layoutX: 14,
             layoutY: 2);
 
+        // The in-zone chain the square opens onto: The Market is one walk away, The Temple two. The Sealed Gate is
+        // hidden behind a quest the fixture character has not finished, and it is the Vault's only road.
+        var market = Node(
+            MarketNodeId,
+            MapNodeType.Location,
+            refId: "the-market",
+            displayName: "The Market",
+            sortOrder: 60,
+            layoutX: 12,
+            layoutY: 10);
+
+        var temple = Node(
+            TempleNodeId,
+            MapNodeType.Location,
+            refId: "the-temple",
+            displayName: "The Temple",
+            sortOrder: 70,
+            layoutX: 14,
+            layoutY: 12);
+
+        var lockedGate = Node(
+            LockedGateNodeId,
+            MapNodeType.Location,
+            refId: "sealed-gate",
+            displayName: "The Sealed Gate",
+            sortOrder: 80,
+            layoutX: 8,
+            layoutY: 12,
+            isHidden: true,
+            unlockType: "quest",
+            unlockKey: "sealed-passage");
+
+        var vault = Node(
+            VaultNodeId,
+            MapNodeType.Location,
+            refId: "the-vault",
+            displayName: "The Vault",
+            sortOrder: 90,
+            layoutX: 6,
+            layoutY: 14);
+
         return new MapGraph(
             CrestfallMapId,
             MapType.Zone,
@@ -377,13 +490,17 @@ public class GetMapGraphHubCommandHandlerTests
             "Crestfall",
             "A prosperous crossroads market town.",
             EntryNodeId,
-            [entry, square, secret, exit, regionExit],
+            [entry, square, secret, exit, regionExit, market, temple, lockedGate, vault],
             [
                 Edge("entry-square", entry.Id, square.Id, MapDirection.North),
                 Edge("square-secret", square.Id, secret.Id, MapDirection.East),
                 Edge("square-exit", square.Id, exit.Id, MapDirection.North),
                 Edge("square-region-exit", square.Id, regionExit.Id, MapDirection.West, edgeType: MapEdgeType.ExitToRegion),
                 Edge("secret-square", secret.Id, square.Id, MapDirection.West, isHidden: true),
+                Edge("square-market", square.Id, market.Id, MapDirection.East),
+                Edge("market-temple", market.Id, temple.Id, MapDirection.North),
+                Edge("square-locked-gate", square.Id, lockedGate.Id, MapDirection.West),
+                Edge("locked-gate-vault", lockedGate.Id, vault.Id, MapDirection.South),
             ]);
     }
 
@@ -469,6 +586,7 @@ public class GetMapGraphHubCommandHandlerTests
         string? targetNodeId = null,
         bool isHidden = false,
         string? unlockType = null,
+        string? unlockKey = null,
         int? discoverThreshold = null,
         int sortOrder = 0,
         int? layoutX = null,
@@ -490,7 +608,7 @@ public class GetMapGraphHubCommandHandlerTests
             targetNodeId,
             isHidden,
             unlockType,
-            UnlockKey: null,
+            UnlockKey: unlockKey,
             DiscoverThreshold: discoverThreshold,
             SortOrder: sortOrder);
 

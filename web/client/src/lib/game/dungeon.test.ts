@@ -51,8 +51,8 @@ describe('dungeon rules', () => {
 		);
 
 		expect(rooms.map((room) => room.nodeId)).toEqual(['threshold', 'vault']);
-		expect(rooms[0]).toMatchObject({ isCurrent: true, isCleared: true, isAdjacent: false });
-		expect(rooms[1]).toMatchObject({ isCurrent: false, isCleared: false, isAdjacent: true });
+		expect(rooms[0]).toMatchObject({ isCurrent: true, isCleared: true, isReachable: false });
+		expect(rooms[1]).toMatchObject({ isCurrent: false, isCleared: false, isReachable: true });
 	});
 
 	it('reports progress across the rooms it can see', () => {

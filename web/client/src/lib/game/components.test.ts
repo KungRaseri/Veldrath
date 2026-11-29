@@ -106,6 +106,8 @@ function fakeSession(overrides: Record<string, unknown> = {}): GameSession {
 		currentNodeId: null,
 		selectedNodeId: null,
 		adjacentNodeIds: [] as string[],
+		reachableNodeIds: [] as string[],
+		unreachableReasons: {} as Record<string, string>,
 		combat: { active: false, enemy: null, log: [] } satisfies CombatState,
 		attributes: {
 			strength: 12,
@@ -565,7 +567,7 @@ function dungeonSession() {
 			edges: []
 		},
 		currentNodeId: 'threshold',
-		adjacentNodeIds: ['vault'],
+		reachableNodeIds: ['vault'],
 		clearedLocations: ['halrow-threshold'],
 		instanceId: 'run-1'
 	});

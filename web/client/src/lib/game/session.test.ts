@@ -1177,6 +1177,28 @@ describe('GameSession map', () => {
 		expect(session.adjacentNodeIds).toEqual(['market']);
 	});
 
+	it('stores the reachability the server reports with the map', async () => {
+		const session = await connected();
+		const refusal = "The path to 'cave' is blocked at 'market': it has not been discovered.";
+
+		hub.emit('MapGraphReceived', {
+			success: true,
+			map: map(),
+			currentNodeId: 'gate',
+			reachableNodeIds: ['market', 'woods'],
+			unreachableReasons: { cave: refusal }
+		});
+
+		expect(session.reachableNodeIds).toEqual(['market', 'woods']);
+		expect(session.unreachableReason('cave')).toBe(refusal);
+		expect(session.unreachableReason('market')).toBeNull();
+
+		// A board that names nothing reachable clears the previous answer instead of keeping a stale one.
+		hub.emit('MapGraphReceived', { success: true, map: map() });
+		expect(session.reachableNodeIds).toEqual([]);
+		expect(session.unreachableReasons).toEqual({});
+	});
+
 	it('selects a node', async () => {
 		const session = await connected();
 		session.map = map();
@@ -1217,8 +1239,28 @@ describe('GameSession map', () => {
 		expect(hub.invocations).toEqual([
 			{ method: 'GetLocationNodes', args: [] },
 			{ method: 'GetLocationChests', args: [] },
-			{ method: 'GetLocationNpcs', args: [] }
+			{ method: 'GetLocationNpcs', args: [] },
+			// Reachability moves with the character, so the board is re-read after every walk — not only when the
+			// walk changed boards — or the panel keeps offering the node it just left.
+			{ method: 'GetMapGraph', args: [null] }
 		]);
+	});
+
+	it('announces the route the server walked for a multi-hop journey', async () => {
+		const session = await connected();
+		session.map = map();
+
+		hub.emit('NodeTraveled', {
+			success: true,
+			mapChanged: false,
+			nodeId: 'woods',
+			message: 'Travelled to Dark Woods.',
+			path: ['gate', 'market', 'woods']
+		});
+		await flush();
+
+		// The path is the server's route, rendered from the map's own names, so a two-walk journey is legible.
+		expect(session.chat.map((line) => line.message)).toContain('Route: gate → market → woods');
 	});
 
 	it('names the location by its slug when the result has no message', async () => {

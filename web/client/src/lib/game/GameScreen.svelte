@@ -29,8 +29,13 @@
 	let { session, onLeave }: { session: GameSession; onLeave: () => void } = $props();
 
 	const focusNode = $derived(session.selectedNode ?? session.currentNode);
+	// Reachability is the server's, not the client's: travel is planned over the whole graph, so a node two walks away
+	// is as travelable as its neighbour, and a node behind a locked road is not.
 	const isSelectedNodeReachable = $derived(
-		Boolean(session.selectedNode && session.adjacentNodeIds.includes(session.selectedNode.id))
+		Boolean(session.selectedNode && session.reachableNodeIds.includes(session.selectedNode.id))
+	);
+	const selectedNodeRefusal = $derived(
+		session.selectedNode ? session.unreachableReason(session.selectedNode.id) : null
 	);
 </script>
 
@@ -141,7 +146,7 @@
 								map={session.map}
 								currentNodeId={session.currentNodeId}
 								selectedNodeId={session.selectedNodeId}
-								adjacentNodeIds={session.adjacentNodeIds}
+								reachableNodeIds={session.reachableNodeIds}
 								onSelect={(nodeId) => session.selectNode(nodeId)}
 							/>
 						{/if}
@@ -179,12 +184,16 @@
 										<Footprints size={15} aria-hidden="true" />
 										{isSelectedNodeReachable
 											? `Travel to ${session.selectedNode.displayName}`
-											: 'Not directly reachable'}
+											: 'Path unavailable'}
 									</button>
 								{:else}
 									<span class="chip preset-tonal-surface text-xs">Current location</span>
 								{/if}
 							</div>
+
+							{#if session.selectedNode && session.selectedNode.id !== session.currentNodeId && selectedNodeRefusal}
+								<p class="text-sm text-warning-500">{selectedNodeRefusal}</p>
+							{/if}
 
 							{#if session.adjacentNodeIds.length > 0}
 								<div class="flex flex-wrap items-center gap-2 border-t border-surface-800 pt-3">
@@ -367,7 +376,7 @@
 												candidate.refId === finding.slug || candidate.id === finding.slug
 										)}
 										<li>
-											{#if node && session.adjacentNodeIds.includes(node.id) && !session.dead}
+											{#if node && session.reachableNodeIds.includes(node.id) && !session.dead}
 												<button
 													class="btn preset-tonal-surface px-2 py-1 text-xs"
 													type="button"
