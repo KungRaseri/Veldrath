@@ -111,8 +111,43 @@ public class GetMapGraphHubCommandHandler
             .Where(node => IsVisible(node, unlockedSlugs, currentNodeId))
             .ToList();
 
+        // A door's target is the node travel lands on, so it has to be the road as well: the handler lands an
+        // entering character on the edge location (the destination's own row toward where they came from), and a
+        // graph that still named the zone's default ingress would light up a place the character did not walk to.
+        // The shape is unchanged — only the value of `TargetNodeId` follows the rule travel uses.
+        var destinationGraphs = new Dictionary<string, MapGraph?>(StringComparer.Ordinal);
+
+        async Task<MapNodeEntry> WithLandingAsync(MapNodeEntry node)
+        {
+            if (node.NodeType is not (MapNodeType.ZoneExit or MapNodeType.Zone) ||
+                string.IsNullOrWhiteSpace(node.TargetMapId))
+            {
+                return node;
+            }
+
+            if (!destinationGraphs.TryGetValue(node.TargetMapId, out var destination))
+            {
+                destination = await _mapRepo.GetMapAsync(node.TargetMapId, cancellationToken);
+                destinationGraphs[node.TargetMapId] = destination;
+            }
+
+            if (destination is null || destination.MapType != MapType.Zone)
+                return node;
+
+            var landing = EdgeLanding.Resolve(
+                destination,
+                graph,
+                candidate => IsVisible(candidate, unlockedSlugs, currentNodeId: null));
+
+            return landing is null ? node : node with { TargetNodeId = landing.Id };
+        }
+
+        var landedNodes = new List<MapNodeEntry>(visibleNodes.Count);
+        foreach (var node in visibleNodes)
+            landedNodes.Add(await WithLandingAsync(node));
+
         var visibleNodeIds = new HashSet<string>(
-            visibleNodes.Select(node => node.Id),
+            landedNodes.Select(node => node.Id),
             StringComparer.OrdinalIgnoreCase);
 
         var visibleEdges = graph.Edges
@@ -143,7 +178,7 @@ public class GetMapGraphHubCommandHandler
                 graph.Name,
                 graph.Description,
                 graph.EntryNodeId,
-                visibleNodes.Select(ToNodeDto).ToList(),
+                landedNodes.Select(ToNodeDto).ToList(),
                 visibleEdges.Select(ToEdgeDto).ToList()),
             CurrentNodeId = currentNodeId,
             AvailableMaps = summaries,
