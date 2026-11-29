@@ -175,37 +175,54 @@ This is the answer to "what may be reachable from the internet". Two layers deci
 the second one is under this repository's control.
 
 **Ports open at the edge.** Only `80/tcp` and `443/tcp` accept connections from the internet, and
-only `443` serves Veldrath — plain HTTP answers `503 Service Unavailable`. `kung-lab-hub`
+only `443` serves Veldrath — plain HTTP answers a redirect to the `https://` URL. `kung-lab-hub`
 (`192.168.50.130`) terminates TLS at its own `coolify-proxy` and routes by host name: a router
 forwards to a container on that host over its Docker network, or — for the Veldrath hosts — over the
 LAN to `https://192.168.50.100:443`, where `kung-lab-2`'s `coolify-proxy` terminates TLS again and
 reaches the Veldrath containers (the server and the web app) over *that* host's Docker network by
 container name. No
-application port is opened to the internet. Measured on 2026-11-27 from
-[check-host.net](https://check-host.net) nodes, which are outside the LAN:
+application port is opened to the internet. Measured on 2026-11-27, with the `80/tcp` row re-measured
+on 2026-11-29, from [check-host.net](https://check-host.net) nodes, which are outside the LAN:
 
 | Port | From the internet | Why |
 |---|---|---|
-| `80/tcp` | open | accepts connections but serves nothing for these hosts — answers `503 Service Unavailable`; use `https://` |
+| `80/tcp` | open | answers `301` to the matching `https://` URL, keeping path and query; a non-`GET` request gets `308` so its method and body survive |
 | `443/tcp` | open | Traefik TLS for every Veldrath host |
 | `22/tcp` | timed out | SSH is LAN and tailnet only |
 | `3306`, `5432`, `6379`, `4222`, `25565`, `7777` | timed out | no production service publishes them |
 | `5433`, `8081`, `9000`–`9003` | timed out | the development compose mappings, cleared by the production overlay |
 | `8080` | timed out | `coolify-proxy` publishes it on both Coolify hosts, but the edge forwards only `80`/`443`; it belongs to Coolify, not Veldrath |
 
-`http://veldrath.com/` and `http://api.veldrath.com/` answer `503 Service Unavailable` — Coolify's
-error page, no `Location` header — measured with `curl -I` on 2026-11-27 locally and from two
-check-host.net nodes. There is no HTTP-to-HTTPS redirect for these hosts, and the gap is the edge
-router, not the application. In `kung-lab-hub`'s `/traefik/dynamic/multi-server-routing.yml` the
-`veldrath` router lists both entry points but also declares `tls: certResolver: letsencrypt`, and a
-Traefik router that declares a TLS section is only served on a TLS entry point: the plain-HTTP
-request skips it and falls through to Coolify's `catchall-http` router (priority `-1000`), whose
-`error-pages` middleware serves the 503 page. The hub's access log names `catchall-http@file` for
-the request, and a throwaway Traefik 3.7 container reproduces it — the same router with `tls:`
-answers `503` over plain HTTP, without `tls:` it answers `200`. Veldrath's own stack on
-`kung-lab-2` does redirect (`curl -I -H 'Host: veldrath.com' http://192.168.50.100/` → `302`), so
-reaching it directly over plain HTTP is not the problem; the edge router is. Nothing is served over
-`80`; a redirect for the Veldrath hosts is a separate change.
+`http://veldrath.com/`, `http://api.veldrath.com/` and every other `*.veldrath.com` host answers
+`301` to its `https://` URL — measured 2026-11-29 with
+`curl -sS -o /dev/null -w '%{http_code} %{redirect_url}\n'` from the LAN and against the edge's
+public address (`199.36.89.7`), both printing `301 https://veldrath.com/`; `HEAD` gets `308`, and
+path and query survive (`/foundry/character/42?x=1` → `https://veldrath.com/foundry/character/42?x=1`).
+
+The redirect is an edge router, not the application, and it is host state, not repository state: it
+lives in `/data/coolify/proxy/dynamic/multi-server-routing.yml` on `kung-lab-hub` (`/traefik/dynamic/`
+inside the `coolify-proxy` container), and no CI job reads or guards that file, so a Coolify proxy
+reinstall would drop the router and the redirect with it. Until 2026-11-29 these hosts answered `503
+Service Unavailable` — Coolify's error page, no `Location` header — measured with `curl -I` locally
+and from two check-host.net nodes. In that file the `veldrath` router was listed on both entry points
+but also declared `tls: certResolver: letsencrypt`, and a Traefik router that declares a TLS section
+is only served on a TLS entry point: the plain-HTTP request skipped it and fell through to Coolify's
+`catchall-http` router (priority `-1000`), whose `error-pages` middleware served the 503 page. Adding
+a middleware to that router would not have fixed it for the same reason. The fix is the shape Forgejo
+already used: a separate `veldrath-http` router — `entryPoints: [http]`, no `tls:` block, middleware
+`veldrath-redirect-https` (`redirectScheme: {scheme: https, permanent: true}`), same `svc-lab-2`
+service. `kung-lab-2`'s own proxy also redirects: `curl -I -H 'Host: veldrath.com'
+http://192.168.50.100/` answered `307` when measured on 2026-11-29 — it answered `302` two days
+earlier, so read the code as that proxy's current choice rather than a contract — so a request that
+reaches it over plain HTTP is answered the same way.
+
+The file's other domains still carry only TLS-bearing routers and still answer `503` on `80`, and the
+same two-router fix applies to them when they want it: `*.kungraseri.dev` (`sv1`, `sv2`, `sv3` and an
+unconfigured name all `503` from `199.36.89.7`; the apex does not resolve to this edge — it answers
+`308` from Vercel) and `familyforge.quest` (apex, `www` and an unconfigured name, all `503`).
+`*.redsyndicate.org` is not in that list: its apex and `www` do not resolve to this edge at all —
+they point at Vercel (`216.198.79.1` / `64.29.17.1`) and answer `308 https://…` there — and only an
+unconfigured name (`zz-probe-9.redsyndicate.org`, `199.36.89.7`) reaches the hub and reuses the 503.
 
 Both hosts run `ufw` with `Default: deny (incoming)`. `kung-lab-hub` allows `80`/`443` from
 anywhere, Tailscale's `41641/udp`, and all inbound from `192.168.50.0/24`, `100.64.0.0/10` and
@@ -302,7 +319,7 @@ Then confirm the two open ports behave as documented:
 
 ```bash
 curl -sS -o /dev/null -w 'https %{http_code}\n' https://veldrath.com/    # 200
-curl -sS -o /dev/null -w 'http  %{http_code}\n' http://veldrath.com/     # 503, no Location — use https://
+curl -sS -o /dev/null -w 'http  %{http_code} %{redirect_url}\n' http://veldrath.com/   # 301 https://veldrath.com/
 ```
 
 `--max-rate 200` finishes a full-range scan in a few minutes without looking like a flood. A port
