@@ -12,18 +12,31 @@ export const Roles = {
 	ContentEditor: 'ContentEditor'
 } as const;
 
-/** Canonical permission strings mirrored from Veldrath.Server's `Permissions` class. */
+/**
+ * Canonical permission strings mirrored from Veldrath.Server's `Permissions` class.
+ *
+ * The order follows `Veldrath.Server/Features/Auth/Permissions.cs` so the two can be compared by
+ * eye. This object is what `hasPermission()` gates on and what the account page's grant dropdown
+ * offers, so a permission missing here is one the console cannot hand out even though the API
+ * accepts it. `src/lib/parity/permissions-mirror.test.ts` reads the C# declarations and fails when
+ * the two lists disagree.
+ */
 export const Permissions = {
 	BanPlayers: 'players.ban',
 	KickPlayers: 'players.kick',
 	WarnPlayers: 'players.warn',
 	MutePlayers: 'players.mute',
+	SuspendPlayers: 'players.suspend',
 	ViewPlayers: 'players.view',
+	TeleportPlayers: 'world.teleport',
+	GiveItems: 'world.give',
+	RunEvents: 'world.events',
 	ManageContent: 'content.manage',
 	ViewContent: 'content.view',
 	ReviewSubmissions: 'content.review',
 	ManageRoles: 'admin.roles',
 	ManageUsers: 'admin.users',
+	DebugAccess: 'admin.debug',
 	SendAnnouncements: 'admin.announce'
 } as const;
 
