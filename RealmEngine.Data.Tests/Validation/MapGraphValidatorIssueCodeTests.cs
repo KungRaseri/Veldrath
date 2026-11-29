@@ -582,6 +582,53 @@ public class MapGraphValidatorIssueCodeTests
     }
 
     [Fact]
+    public void ValidateWorld_LeavesSkillCheckGatesAloneEvenWithTheirTypeSupplied()
+    {
+        // Arrange — a skill-check gate carries its gate in DiscoverThreshold, not in a content key. Its UnlockKey
+        // names a skill, so resolving it against a content catalogue would report every skill gate as broken;
+        // the type is supplied here precisely so a missing guard cannot hide behind "the caller skipped it".
+        var nodes = new List<MapNodeEntry>
+        {
+            Node("entry", MapNodeType.EntryPoint, isEntry: true),
+            Node("obscured", MapNodeType.Location, isHidden: true, unlockType: "skill_check_passive", unlockKey: "perception"),
+        };
+
+        // Act
+        var result = MapGraphValidator.ValidateWorld(
+            [Graph(nodes, [Edge("entry", "obscured", MapDirection.North)])],
+            knownUnlockKeys: KnownKeys(("skill_check_passive", "some-other-skill"), ("quest", "relic-chamber")));
+
+        // Assert
+        Codes(result).Should().NotContain("unlock_key_unknown");
+        Codes(result).Should().NotContain("unlock_key_missing");
+        result.IsValid.Should().BeTrue();
+    }
+
+    [Fact]
+    public void ValidateWorld_ReportsABlankGateKeyAsMissingNotUnknown()
+    {
+        // Arrange — a key-based gate with no key is a different defect: nothing was authored yet, so the content
+        // catalogue has nothing to say about it. The error must survive the content check unchanged.
+        var nodes = new List<MapNodeEntry>
+        {
+            Node("entry", MapNodeType.EntryPoint, isEntry: true),
+            Node("vault", MapNodeType.Location, isHidden: true, unlockType: "quest", unlockKey: " "),
+        };
+
+        // Act
+        var result = MapGraphValidator.ValidateWorld(
+            [Graph(nodes, [Edge("entry", "vault", MapDirection.North)])],
+            knownUnlockKeys: KnownKeys(("quest", "relic-chamber")));
+
+        // Assert
+        var missing = result.Issues.Should()
+            .ContainSingle(issue => issue.Code == "unlock_key_missing").Subject;
+        missing.Severity.Should().Be(MapGraphValidationSeverity.Error);
+        Codes(result).Should().NotContain("unlock_key_unknown");
+        result.IsValid.Should().BeFalse();
+    }
+
+    [Fact]
     public void ValidateWorld_DoesNotResolveUnlockKeysWithoutTheContentSets()
     {
         // Arrange

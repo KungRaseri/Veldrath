@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using RealmEngine.Core.Features.Achievements.Services;
 using RealmEngine.Data.Persistence;
 using RealmEngine.Data.Validation;
 using RealmEngine.Shared.Models;
@@ -342,8 +343,8 @@ public class MapEditorService(ContentDbContext db, ILogger<MapEditorService> log
     /// <param name="Maps">Every authored map, with its nodes and edges.</param>
     /// <param name="Locations">Every zone location, which is how a node's reference is resolved.</param>
     /// <param name="UnlockKeys">
-    /// The content that can satisfy a gate, by unlock type. Achievements are absent: they are declared in code
-    /// without a slug, so a key naming one cannot be resolved yet and is left unchecked rather than reported.
+    /// The content that can satisfy a gate, by unlock type: seeded quests and items, and the achievements the
+    /// game declares in code.
     /// </param>
     private sealed record MapWorld(
         IReadOnlyList<MapEntity> Maps,
@@ -369,6 +370,7 @@ public class MapEditorService(ContentDbContext db, ILogger<MapEditorService> log
                 .ToHashSet(StringComparer.OrdinalIgnoreCase),
             ["item"] = (await db.Items.AsNoTracking().Select(item => item.Slug).ToListAsync(cancellationToken))
                 .ToHashSet(StringComparer.OrdinalIgnoreCase),
+            ["achievement"] = AchievementService.KnownIds,
         };
 
         return new MapWorld(maps, locations, unlockKeys);

@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using RealmEngine.Core.Features.Achievements.Services;
 using RealmEngine.Data.Entities;
 using RealmEngine.Data.Persistence;
 using RealmEngine.Data.Validation;
@@ -240,12 +241,13 @@ public class SeededContentValidationTests
     [Fact]
     public async Task The_seeded_world_gates_only_on_content_that_exists()
     {
-        // A node gated on a key the content does not define is a door nobody can ever open. Six of the seeded
-        // gates name a skill check, which the check itself satisfies; the rest name quests and items, and those
-        // are listed below. The list is a ratchet: authoring the quest that satisfies a gate makes the gate
-        // resolvable, the reported set shrinks, and this test fails until the author deletes the line — which
-        // is the only way a gate stops being phantom. Achievement gates are not covered: achievements are
-        // declared in code with no slug, so there is no set to resolve a key against yet.
+        // A node gated on a key the content does not define is a door nobody can ever open. Nine of the seeded
+        // gates name a skill check (four active, five passive), which the check itself satisfies; the other ten
+        // name content a player has to earn — seven quests, one item, two achievements — and those are listed
+        // below. Achievements are code-declared, so their catalogue is the achievement set rather than a table.
+        // The list is a ratchet: authoring the content that satisfies a gate makes the gate resolvable, the
+        // reported set shrinks, and this test fails until the author deletes the line — which is the only way a
+        // gate stops being phantom. A new phantom gate fails for the same reason, one line short.
         await using var probe = new SeededContentProbe();
         await using var content = await probe.CreateContextAsync();
 
@@ -260,6 +262,7 @@ public class SeededContentValidationTests
                 .ToHashSet(StringComparer.OrdinalIgnoreCase),
             ["item"] = (await content.Items.AsNoTracking().Select(item => item.Slug).ToListAsync())
                 .ToHashSet(StringComparer.OrdinalIgnoreCase),
+            ["achievement"] = AchievementService.KnownIds,
         };
 
         var result = MapGraphValidator.ValidateWorld(maps.Select(ToGraph).ToList(), knownUnlockKeys: knownUnlockKeys);
@@ -278,6 +281,8 @@ public class SeededContentValidationTests
         unresolved.Should().Equal(
             new[]
             {
+                "achievement:dev-achieve",
+                "achievement:storm-watch-peak",
                 "item:skeleton-key",
                 "quest:ash-shrine",
                 "quest:collapsed-vault",
