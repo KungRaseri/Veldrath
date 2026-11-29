@@ -142,6 +142,17 @@ public class Quest : ITraitable
     public int XpReward { get; set; }
 
     /// <summary>
+    /// Gets or sets the item stacks this quest grants on turn-in.
+    /// </summary>
+    /// <remarks>
+    /// Filled by the content repository from the <c>rewards.items</c> rows authored with <c>type: "item"</c>. The
+    /// gold, experience and reputation rows in the same collection are deliberately not projected: gold and
+    /// experience are paid from <see cref="GoldReward"/> and <see cref="XpReward"/>, and no runtime path pays
+    /// reputation. An unmapped quest therefore pays no items rather than paying a row twice.
+    /// </remarks>
+    public List<QuestItemReward> RewardItems { get; set; } = new();
+
+    /// <summary>
     /// Gets or sets the bonus time (in minutes) awarded in Apocalypse mode for completing this quest.
     /// </summary>
     public int ApocalypseBonusMinutes { get; set; } = 0;

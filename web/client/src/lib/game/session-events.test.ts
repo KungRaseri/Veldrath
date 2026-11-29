@@ -755,6 +755,22 @@ describe('GameSession quest events', () => {
 		expect(session.questTurnInToast).toEqual({ slug: 'rats', gold: 5, xp: 10 });
 	});
 
+	it('names the item rewards on the turn-in announcement', async () => {
+		const session = await connected();
+
+		hub.emit('QuestTurnedIn', {
+			slug: 'gather-mushrooms',
+			goldReward: 15,
+			xpReward: 75,
+			rewards: [{ itemRef: 'health-potion', quantity: 3 }],
+			quests: []
+		});
+
+		expect(session.chat.at(-1)?.message).toBe(
+			'Quest complete: gather-mushrooms (+15 gold, +75 XP). You also receive 3 × health-potion.'
+		);
+	});
+
 	it('announces only quests and objectives that changed since the last snapshot', async () => {
 		const session = await connected();
 

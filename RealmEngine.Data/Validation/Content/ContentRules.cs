@@ -65,6 +65,21 @@ public static class ContentRules
     /// <summary>An objective uses a kind that no gameplay call site implements.</summary>
     public const string UnsupportedQuestKind = "unsupported-quest-kind";
 
+    /// <summary>
+    /// A quest reward row is unusable: an item reward names no item or grants no copies, or a <c>gold</c>/<c>xp</c>
+    /// row disagrees with the <c>stats</c> figure the turn-in actually pays.
+    /// </summary>
+    public const string QuestRewardInvalid = "quest_reward_invalid";
+
+    /// <summary>An item reward points at an item that does not exist, so the turn-in would grant nothing.</summary>
+    public const string MissingQuestRewardItem = "missing-quest-reward-item";
+
+    /// <summary>
+    /// A quest promises reputation, which no runtime path pays. Warning only: the schema keeps the field for when a
+    /// reputation store exists, but authors should know the content cannot pay it yet.
+    /// </summary>
+    public const string QuestReputationUnpaid = "quest_reputation_unpaid";
+
     /// <summary>A spawn pool points at an actor archetype that does not exist.</summary>
     public const string MissingSpawnArchetype = "missing-spawn-archetype";
 

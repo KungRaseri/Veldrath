@@ -48,6 +48,21 @@ public sealed class QuestValidator : ContentValidator<Quest>
             }
         }
 
+        // Nothing pays reputation: the character has no reputation store, so an authored value is a promise the game
+        // cannot keep. It is a warning rather than an error because the content schema keeps the field for when a
+        // store exists — the sign check above still rejects a nonsensical value.
+        if (entity.Stats.ReputationReward is not null)
+        {
+            AddWarning(
+                issues,
+                ContentRules.QuestReputationUnpaid,
+                $"Quest '{entity.Slug}' promises {entity.Stats.ReputationReward} reputation, but no runtime path pays reputation.",
+                entity.Slug,
+                "stats.reputationReward");
+        }
+
+        ValidateRewardRows(entity, catalog, issues);
+
         // The objectives are an owned JSON collection nested inside an owned object, so the payload-shape rule
         // (ContentChildRows.NullCollectionIssues) cannot see them: it walks entity navigations, and `Objectives.Items`
         // is neither a navigation nor a child table. A payload that says `"objectives": {"items": null}` therefore has
@@ -112,6 +127,111 @@ public sealed class QuestValidator : ContentValidator<Quest>
             catalog.Locations));
 
         return issues;
+    }
+
+    /// <summary>
+    /// Checks the authored reward rows against the channels the turn-in actually pays.
+    /// </summary>
+    /// <remarks>
+    /// The catalog's reward collection mixes channels. An <c>item</c> row is paid by
+    /// <c>TurnInQuestHubCommandHandler</c> and must therefore name a real item and a positive copy count. A
+    /// <c>gold</c> or <c>xp</c> row is redundant with <c>stats</c> — the turn-in pays the stats figure — so the two
+    /// must agree or the content promises a number the game does not pay. A <c>reputation</c> row is warned about,
+    /// and an unknown type is refused, because no runtime path reads either.
+    /// </remarks>
+    /// <param name="entity">Quest being validated.</param>
+    /// <param name="catalog">The slugs that exist, for item resolution.</param>
+    /// <param name="issues">Issue list to append to.</param>
+    private static void ValidateRewardRows(Quest entity, ContentReferenceCatalog catalog, List<ContentIssue> issues)
+    {
+        // Owned JSON: a NULL column materialises the collection as null even though the CLR property is non-nullable.
+        var rewards = entity.Rewards?.Items ?? [];
+
+        for (var index = 0; index < rewards.Count; index++)
+        {
+            var reward = rewards[index];
+            var field = $"rewards.items[{index}]";
+            var type = reward.Type?.Trim();
+
+            if (string.Equals(type, "item", StringComparison.OrdinalIgnoreCase))
+            {
+                var itemRef = reward.ItemSlug?.Trim();
+
+                if (string.IsNullOrEmpty(itemRef))
+                {
+                    AddError(
+                        issues,
+                        ContentRules.QuestRewardInvalid,
+                        $"Quest '{entity.Slug}' item reward #{index + 1} names no item, so the turn-in would grant nothing.",
+                        entity.Slug,
+                        $"{field}.itemSlug");
+                    continue;
+                }
+
+                if (!catalog.ForDomain(reward.ItemDomain).Contains(itemRef))
+                {
+                    ContentShapeRules.AddMissingReference(
+                        issues,
+                        entity.Slug,
+                        $"{field}.itemSlug",
+                        ContentRules.MissingQuestRewardItem,
+                        itemRef,
+                        "item");
+                }
+
+                // Copies are authored in `quantity`; `amount` is accepted for rows written before the field existed.
+                var quantity = reward.Quantity ?? reward.Amount ?? 1;
+                if (quantity < 1)
+                {
+                    AddError(
+                        issues,
+                        ContentRules.QuestRewardInvalid,
+                        $"Quest '{entity.Slug}' item reward '{itemRef}' grants {quantity} copies; it must grant at least one.",
+                        entity.Slug,
+                        field);
+                }
+
+                continue;
+            }
+
+            if (string.Equals(type, "gold", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(type, "xp", StringComparison.OrdinalIgnoreCase))
+            {
+                var paid = string.Equals(type, "gold", StringComparison.OrdinalIgnoreCase)
+                    ? entity.Stats?.GoldReward ?? 0
+                    : entity.Stats?.XpReward ?? 0;
+
+                if (reward.Amount is { } amount && amount != paid)
+                {
+                    AddError(
+                        issues,
+                        ContentRules.QuestRewardInvalid,
+                        $"Quest '{entity.Slug}' {type} reward row says {amount}, but stats pays {paid}; only the stats figure is paid.",
+                        entity.Slug,
+                        $"{field}.amount");
+                }
+
+                continue;
+            }
+
+            if (string.Equals(type, "reputation", StringComparison.OrdinalIgnoreCase))
+            {
+                AddWarning(
+                    issues,
+                    ContentRules.QuestReputationUnpaid,
+                    $"Quest '{entity.Slug}' reward #{index + 1} grants {reward.Amount ?? 0} reputation, but no runtime path pays reputation.",
+                    entity.Slug,
+                    field);
+                continue;
+            }
+
+            AddError(
+                issues,
+                ContentRules.DiscriminatorUnknown,
+                $"Quest '{entity.Slug}' reward #{index + 1} has type '{type ?? string.Empty}', which no runtime path pays.",
+                entity.Slug,
+                $"{field}.type");
+        }
     }
 }
 
