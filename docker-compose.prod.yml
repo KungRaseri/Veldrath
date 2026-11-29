@@ -4,10 +4,24 @@
 #
 # This file:
 #   - Uses an external reverse proxy (Coolify Traefik) for TLS and routing
-#   - Switches server/web/discord to pre-built images
+#   - Switches server/web/discord to the pre-built images CI publishes to this
+#     instance's Forgejo container registry (docs/ci-forgejo.md, "Container registry")
 #   - Publishes NO host port: every service is reached on the Docker network
 #   - Wires production environment variables for email and public URLs
 #   - Sets restart policies for all services
+#
+# The images are git.kungraseri.cloud/veldrath/veldrath-{server,web,discord}:latest.
+# The `package` job of ci-server.yml, ci-web.yml and ci-discord.yml pushes them, and it
+# runs on a push to `main` only (or a manual dispatch with `publish: true`), so `:latest`
+# is the last release — a push to `development` publishes nothing. The host running this
+# overlay needs `docker login git.kungraseri.cloud` first; without credentials the pull
+# is a 401. No workflow publishes to any other registry since the Forgejo migration,
+# so an image path naming one pulls a tag that is never updated.
+#
+# `build: !reset null` is what actually makes "pre-built images" true. Adding `image:` to
+# an overlay does not replace the base file's `build:` — both keys survive the merge, and
+# `docker compose up` prefers the build. With the inherited build dropped, `up` pulls, and
+# `pull_policy: always` re-pulls on every `up` instead of reusing a stale local `:latest`.
 #
 # `ports: !reset []` is required, not decoration. Compose merges `ports` lists across
 # files: an empty list in an overlay does NOT clear the base file's publication, it
@@ -19,8 +33,13 @@
 
 services:
   server:
-    # Use the pre-built image from GHCR; CI pushes this on every merge to main.
-    image: ghcr.io/kungraseri/veldrath-server:latest
+    # Pushed by ci-server.yml's package job, from a push to `main` (header has the
+    # registry and the login requirement).
+    image: git.kungraseri.cloud/veldrath/veldrath-server:latest
+    # `image:` alone still builds; `!reset` drops the inherited build and `pull_policy`
+    # keeps the tag current (header explains both).
+    build: !reset null
+    pull_policy: always
     # Reached by the external proxy on the Docker network. `!reset` is what actually
     # drops the base file's 9000:8080 publication — `ports: []` does not.
     ports: !reset []
@@ -45,7 +64,11 @@ services:
     restart: unless-stopped
 
   web:
-    image: ghcr.io/kungraseri/veldrath-web:latest
+    # Pushed by ci-web.yml's package job, from a push to `main`.
+    image: git.kungraseri.cloud/veldrath/veldrath-web:latest
+    # As on `server`: drop the inherited build and always take the published tag.
+    build: !reset null
+    pull_policy: always
     # `!reset` drops the base file's 8081:8081 publication (an empty list does not).
     ports: !reset []
     expose:
@@ -84,8 +107,11 @@ services:
         condition: service_healthy
 
   discord:
-    # Use the pre-built image from GHCR.
-    image: ghcr.io/kungraseri/veldrath-discord:latest
+    # Pushed by ci-discord.yml's package job, from a push to `main`.
+    image: git.kungraseri.cloud/veldrath/veldrath-discord:latest
+    # As on `server`: drop the inherited build and always take the published tag.
+    build: !reset null
+    pull_policy: always
     environment:
       - DOTNET_ENVIRONMENT=Production
     restart: unless-stopped

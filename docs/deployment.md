@@ -235,7 +235,7 @@ the container by name.
 |---|---|---|
 | Coolify Dockerfile resource — the real deployment | nothing | Traefik over the Docker network, to the container port (`8080` server, `8081` web) |
 | [`docker-compose.coolify.yml`](https://git.kungraseri.cloud/Veldrath/Veldrath/src/branch/main/docker-compose.coolify.yml) | nothing (`expose` only) | its own Traefik labels |
-| [`docker-compose.yml`](https://git.kungraseri.cloud/Veldrath/Veldrath/src/branch/main/docker-compose.yml) + [`docker-compose.prod.yml`](https://git.kungraseri.cloud/Veldrath/Veldrath/src/branch/main/docker-compose.prod.yml) | nothing | the reverse proxy on the Docker network |
+| [`docker-compose.yml`](https://git.kungraseri.cloud/Veldrath/Veldrath/src/branch/main/docker-compose.yml) + [`docker-compose.prod.yml`](https://git.kungraseri.cloud/Veldrath/Veldrath/src/branch/main/docker-compose.prod.yml) | nothing | the reverse proxy on the Docker network; the three app services pull the Forgejo-registry images instead of building |
 | [`docker-compose.yml`](https://git.kungraseri.cloud/Veldrath/Veldrath/src/branch/main/docker-compose.yml) alone (development) | `5433`, `8081`, `9000`, `9001`, `9002`, `9003` | the developer, on their own machine |
 
 Coolify builds each resource from a Dockerfile and never reads a compose file, so the overlay
@@ -316,7 +316,14 @@ boundary, and every device on it — including a compromised one — can reach t
 - Hot-reload web development: `docker compose -f docker-compose.dev.yml up web`
   (Vite on `http://localhost:8081`) or `cd web && npm run dev` (port 5173).
 - Production-like local: [`docker-compose.prod.yml`](https://git.kungraseri.cloud/Veldrath/Veldrath/src/branch/main/docker-compose.prod.yml)
-  as an overlay, with an external reverse proxy on the Docker network.
+  as an overlay, with an external reverse proxy on the Docker network. It does not build: it pulls
+  `git.kungraseri.cloud/veldrath/veldrath-{server,web,discord}:latest` from the Forgejo container
+  registry, so the host needs `docker login git.kungraseri.cloud` first (the pull is a 401 without
+  credentials), `pull_policy: always` makes `up` re-pull rather than reuse a local copy, and `:latest` is
+  whatever the last push to `main` published — [`ci-server.yml`](https://git.kungraseri.cloud/Veldrath/Veldrath/src/branch/main/.github/workflows/ci-server.yml),
+  [`ci-web.yml`](https://git.kungraseri.cloud/Veldrath/Veldrath/src/branch/main/.github/workflows/ci-web.yml)
+  and [`ci-discord.yml`](https://git.kungraseri.cloud/Veldrath/Veldrath/src/branch/main/.github/workflows/ci-discord.yml)
+  publish only there, never from `development`. Registry and credentials: [`ci-forgejo.md`](ci-forgejo.md), "Container registry".
 - Coolify uses Dockerfile resources, not a compose file.
 
 The retired Blazor `Veldrath.Web` and `RealmFoundry` containers and the Caddy
