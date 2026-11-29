@@ -28,8 +28,8 @@ public class MapGraphSeederTests
             .ToListAsync();
 
         maps.Should().HaveCount(23);
-        maps.SelectMany(m => m.Nodes).Should().HaveCount(148);
-        maps.SelectMany(m => m.Edges).Should().HaveCount(332);
+        maps.SelectMany(m => m.Nodes).Should().HaveCount(149);
+        maps.SelectMany(m => m.Edges).Should().HaveCount(335);
 
         foreach (var map in maps)
         {
@@ -54,8 +54,8 @@ public class MapGraphSeederTests
         await MapGraphSeeder.SeedAsync(db);
 
         (await db.Maps.CountAsync()).Should().Be(23);
-        (await db.MapNodes.CountAsync()).Should().Be(148);
-        (await db.MapEdges.CountAsync()).Should().Be(332);
+        (await db.MapNodes.CountAsync()).Should().Be(149);
+        (await db.MapEdges.CountAsync()).Should().Be(335);
     }
 
     [Fact]

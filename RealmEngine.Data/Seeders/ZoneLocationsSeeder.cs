@@ -129,6 +129,27 @@ public static class ZoneLocationsSeeder
 
             // â”€â”€ Varenmark region â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
+            // first-light-camp (staging point, L0) — where a new character wakes up
+            // Not a settlement and not a stop on anyone's commute: nothing spawns here and no one lives here. It is the
+            // last rise before the town gate, which is why it belongs to `crestfall` rather than a zone of its own.
+            // `IsHidden` is the whole point of the row: the map node authored for this slug is hidden too, and
+            // `GetMapGraphHubCommand` returns a hidden node only to the character standing on it (or holding its unlock
+            // slug) — so the camp is drawn while the character is there and disappears once they have walked into
+            // town. No per-character flag and no extra column. `IsTutorialStart` is the marker
+            // `PrepareTutorialHubCommand` reads when it places a new character, and it is the only location carrying it.
+            // `SafeRespawn` is what marks a non-settlement location as somewhere no fight happens — it is the exemption
+            // `SeededEncounterCoverageTests` reads before demanding an actor pool — and a level 0 character standing
+            // here should not be dropped into one either. It is not the zone's respawn anchor: `ZoneLobbyResolver`
+            // takes the first *visible* safe location, which is crestfall-square.
+            new ZoneLocation
+            {
+                Slug = "first-light-camp",     DisplayName = "First Light Camp",
+                ZoneId = "crestfall",          TypeKey = "locations",
+                RarityWeight = 100, IsActive = true, Version = 1, UpdatedAt = now,
+                Stats  = new() { Size = 1, DangerLevel = 1, Population = 5, MinLevel = 0 },
+                Traits = new() { SafeRespawn = true, IsTutorialStart = true, IsHidden = true },
+            },
+
             // crestfall (Town, L0) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
             new ZoneLocation
             {

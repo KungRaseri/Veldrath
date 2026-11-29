@@ -20,6 +20,60 @@ public static class QuestsSeeder
 
     private static Quest[] GetAllQuests(DateTimeOffset now) =>
     [
+            // Tutorial quest. Auto-accepted on first login by PrepareTutorialHubCommand, which reads the slug from
+            // Tutorial:TutorialQuestSlug; the character is placed at the camp and this quest is the walk into town.
+            // No combat objective on purpose: the tutorial ends before the player has a weapon, so the one step is a
+            // conversation. It is a `talk` objective because that is the step the shipped client can actually finish:
+            // `TalkToNpc` advances `talk:<archetype slug>` (GameHub, called from the conversation panel), while a
+            // `visit` objective is advanced only by `NavigateToLocation` — an RPC the web client never calls, because
+            // zone locations move through the map graph. `wayfarer-elder` is the person placed in the square, so the
+            // step and the place agree.
+            new Quest
+            {
+                Slug         = "first-steps",
+                TypeKey      = "story",
+                DisplayName  = "First Steps",
+                RarityWeight = 100,
+                MinLevel     = 1,
+                IsActive     = true,
+                Version      = 1,
+                UpdatedAt    = now,
+                Stats = new QuestStats
+                {
+                    XpReward   = 50,
+                    GoldReward = 10,
+                },
+                Traits = new QuestTraits
+                {
+                    Repeatable            = false,
+                    MainStory             = true,
+                    Timed                 = false,
+                    GroupQuest            = false,
+                    HiddenUntilDiscovered = false,
+                },
+                Objectives = new QuestObjectives
+                {
+                    Items =
+                    [
+                        new QuestObjective
+                        {
+                            Type        = "talk",
+                            Target      = "wayfarer-elder",
+                            Quantity    = 1,
+                            Description = "Follow the road down into the square and speak with the old wayfarer waiting there.",
+                        },
+                    ],
+                },
+                Rewards = new QuestRewards
+                {
+                    Items =
+                    [
+                        new QuestReward { Type = "xp",   Amount = 50 },
+                        new QuestReward { Type = "gold", Amount = 10 },
+                    ],
+                },
+            },
+
             // Combat quest
             new Quest
             {

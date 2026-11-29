@@ -579,6 +579,16 @@ public static class MapGraphSeeder
             Nodes =
             [
                 new MapNode { Id = "zone:crestfall:entry", MapId = "zone:crestfall", NodeType = MapNodeType.EntryPoint, RefId = null, DisplayName = "Arrival", Description = "Arrival point for Crestfall.", IconKey = "login", LayoutX = 30, LayoutY = 18, IsEntryPoint = true, IsExitPoint = false, TargetMapId = null, TargetNodeId = null, IsHidden = false, UnlockType = null, UnlockKey = null, DiscoverThreshold = null, SortOrder = 0 },
+                // First Light Camp is the tutorial staging point, and a ZoneLocation only becomes a place a character
+                // can stand on through a node — nothing derives nodes from locations. Hidden on purpose:
+                // `GetMapGraphHubCommand` returns a hidden node only to the character standing on it (or one holding
+                // its unlock slug), so the arrival point is drawn while the character is there and disappears once
+                // they have walked into town, with no per-character flag and no extra column. Its SortOrder puts it at
+                // the tail of the generated location chain, after low-quarter, so the camp takes that chain's last hop
+                // and the arrival hop still links Arrival to the merchant market; putting it first would hand the camp
+                // the arrival hop and push the market four visible steps from where a character arrives. The authored
+                // edge below is the road into the square, and the square has no road back.
+                new MapNode { Id = "zone:crestfall:location:first-light-camp", MapId = "zone:crestfall", NodeType = MapNodeType.Location, RefId = "first-light-camp", DisplayName = "First Light Camp", Description = "The last rise before the town gate, where a new arrival wakes at first light.", IconKey = "place", LayoutX = 30, LayoutY = 12, IsEntryPoint = false, IsExitPoint = false, TargetMapId = null, TargetNodeId = null, IsHidden = true, UnlockType = null, UnlockKey = null, DiscoverThreshold = null, SortOrder = 55 },
                 new MapNode { Id = "zone:crestfall:location:aurelian-market", MapId = "zone:crestfall", NodeType = MapNodeType.Location, RefId = "aurelian-market", DisplayName = "The Aurelian Market", Description = "The Aurelian Market in Crestfall.", IconKey = "place", LayoutX = 42, LayoutY = 24, IsEntryPoint = false, IsExitPoint = false, TargetMapId = null, TargetNodeId = null, IsHidden = false, UnlockType = null, UnlockKey = null, DiscoverThreshold = null, SortOrder = 20 },
                 new MapNode { Id = "zone:crestfall:location:crestfall-square", MapId = "zone:crestfall", NodeType = MapNodeType.Location, RefId = "crestfall-square", DisplayName = "The Crestfall Square", Description = "The Crestfall Square in Crestfall.", IconKey = "place", LayoutX = 30, LayoutY = 22, IsEntryPoint = false, IsExitPoint = false, TargetMapId = null, TargetNodeId = null, IsHidden = false, UnlockType = null, UnlockKey = null, DiscoverThreshold = null, SortOrder = 30 },
                 new MapNode { Id = "zone:crestfall:location:hearthbound-inn", MapId = "zone:crestfall", NodeType = MapNodeType.Location, RefId = "hearthbound-inn", DisplayName = "The Hearthbound Inn", Description = "The Hearthbound Inn in Crestfall.", IconKey = "place", LayoutX = 17, LayoutY = 28, IsEntryPoint = false, IsExitPoint = false, TargetMapId = null, TargetNodeId = null, IsHidden = false, UnlockType = null, UnlockKey = null, DiscoverThreshold = null, SortOrder = 40 },
@@ -589,6 +599,12 @@ public static class MapGraphSeeder
             ],
             Edges =
             [
+                // The tutorial's road: from the camp down into the square, one way. It is authored because a character
+                // staged on the camp has to be able to walk into town, and the chain cannot supply it — the square's
+                // four cardinal directions are already taken, so the generated hop between them is skipped. Nothing
+                // runs this direction back: a return road would put the staging point back into Crestfall's walkable
+                // graph, which is the one thing hiding it is for.
+                new MapEdge { Id = new Guid("f462408d-eece-49ca-be0a-62d5f4d57a63"), MapId = "zone:crestfall", FromNodeId = "zone:crestfall:location:first-light-camp", ToNodeId = "zone:crestfall:location:crestfall-square", Direction = MapDirection.South, EdgeType = MapEdgeType.Walk, Label = null, IsTraversable = true, IsHidden = false },
                 new MapEdge { Id = new Guid("1c24662c-67e4-f647-40b8-b6deda6b9846"), MapId = "zone:crestfall", FromNodeId = "zone:crestfall:entry", ToNodeId = "zone:crestfall:location:crestfall-square", Direction = MapDirection.South, EdgeType = MapEdgeType.Walk, Label = null, IsTraversable = true, IsHidden = false },
                 new MapEdge { Id = new Guid("5595ae0b-634b-bb7d-086e-6583dd38df22"), MapId = "zone:crestfall", FromNodeId = "zone:crestfall:exit:region:varenmark", ToNodeId = "zone:crestfall:location:crestfall-square", Direction = MapDirection.South, EdgeType = MapEdgeType.ExitToRegion, Label = "north-road", IsTraversable = true, IsHidden = false },
                 new MapEdge { Id = new Guid("c887df9b-03cc-7ed9-a353-701e03bfaa48"), MapId = "zone:crestfall", FromNodeId = "zone:crestfall:exit:zone:ashlen-wood", ToNodeId = "zone:crestfall:location:crestfall-square", Direction = MapDirection.East, EdgeType = MapEdgeType.ExitToZone, Label = "west-street", IsTraversable = true, IsHidden = false },
