@@ -51,6 +51,43 @@ public sealed class ContentPackTests
               consumable: true
         """;
 
+    /// <summary>A hidden location gated on one key, as a pack file body.</summary>
+    private static string PackVault(string unlockKey, string unlockType = "quest") => $$"""
+        family: zonelocation
+        entities:
+          - slug: pack-vault
+            displayName: Pack Vault
+            typeKey: dungeons
+            zoneId: pack-zone
+            rarityWeight: 50
+            isActive: true
+            stats:
+              size: 2
+              dangerLevel: 2
+              population: 2
+              minLevel: 1
+              maxLevel: 2
+            traits:
+              isHidden: true
+              unlockType: {{unlockType}}
+              unlockKey: {{unlockKey}}
+            actorPool: []
+        """;
+
+    /// <summary>The quest a pack may define alongside the location it gates.</summary>
+    private const string PackQuest = """
+        family: quest
+        entities:
+          - slug: pack-vault-quest
+            typeKey: side
+            displayName: Pack Vault Quest
+            minLevel: 1
+            objectives:
+              items:
+                - type: reach_level
+                  target: "5"
+        """;
+
     [Fact]
     public void Yaml_scalars_keep_the_types_the_entity_schema_expects()
     {
@@ -230,6 +267,64 @@ public sealed class ContentPackTests
         exit.Should().Be(ContentPackConsole.Success, "warnings are surfaced, not blocking");
         output.ToString().Should().Contain(ContentRules.RarityWeightOutOfRange);
         output.ToString().Should().Contain("1 warning(s)");
+    }
+
+    [Fact]
+    public async Task A_pack_location_gated_on_a_quest_nothing_defines_is_reported_as_a_warning()
+    {
+        // Arrange — the seeded world ships exactly this shape: a hidden location whose unlock type promises a quest
+        // and whose key names the room it guards. The pack path is the surface a pack author runs before importing,
+        // so the rule has to survive the catalogue copy that folds the pack's own families in.
+        await using var database = await PackDatabase.CreateAsync();
+        using var pack = new PackDirectory(("zonelocations/vault.yaml", PackVault("phantom-quest")));
+
+        await using var context = database.NewContext();
+
+        // Act
+        var result = await new ContentPackValidator(context).ValidateAsync(ContentPackReader.Read(pack.Root));
+
+        // Assert
+        var issue = result.Issues.Should().ContainSingle(issue => issue.Rule == ContentRules.UnlockKeyUnknown).Subject;
+        issue.Severity.Should().Be(ContentIssueSeverity.Warning);
+        issue.Identifier.Should().Be("pack-vault");
+        result.IsValid.Should().BeTrue("a gate may be authored before the content that satisfies it");
+    }
+
+    [Fact]
+    public async Task A_pack_location_gated_on_a_quest_the_same_pack_defines_is_accepted()
+    {
+        // Arrange — a self-contained pack: the quest and the location it opens arrive together, and a validator that
+        // resolved gates only against the database would refuse the first-ever import of it.
+        await using var database = await PackDatabase.CreateAsync();
+        using var pack = new PackDirectory(
+            ("quests/vault-quest.yaml", PackQuest),
+            ("zonelocations/vault.yaml", PackVault("pack-vault-quest")));
+
+        await using var context = database.NewContext();
+
+        // Act
+        var result = await new ContentPackValidator(context).ValidateAsync(ContentPackReader.Read(pack.Root));
+
+        // Assert
+        result.Issues.Should().NotContain(issue => issue.Rule == ContentRules.UnlockKeyUnknown);
+        result.Errors.Should().BeEmpty(string.Join("; ", result.Errors.Select(issue => issue.Message)));
+    }
+
+    [Fact]
+    public async Task A_pack_location_gated_on_an_achievement_is_left_unchecked()
+    {
+        // Arrange — achievements are declared in code and the pack pipeline cannot reach that declaration, so the
+        // family is absent from the catalogue rather than empty. Reporting the gate would call a working gate broken.
+        await using var database = await PackDatabase.CreateAsync();
+        using var pack = new PackDirectory(("zonelocations/vault.yaml", PackVault("storm-watch-peak", "achievement")));
+
+        await using var context = database.NewContext();
+
+        // Act
+        var result = await new ContentPackValidator(context).ValidateAsync(ContentPackReader.Read(pack.Root));
+
+        // Assert
+        result.Issues.Should().NotContain(issue => issue.Rule == ContentRules.UnlockKeyUnknown);
     }
 
     [Fact]

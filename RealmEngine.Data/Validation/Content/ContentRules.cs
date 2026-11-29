@@ -92,6 +92,12 @@ public static class ContentRules
     /// <summary>A location's level band is inverted.</summary>
     public const string LevelBandInvalid = "level_band_invalid";
 
+    /// <summary>
+    /// A zone location's gate names content of its own unlock type that does not exist. The same id the map-node rule
+    /// emits (<see cref="UnlockKeyCatalogue.UnknownKeyCode"/>), because it is the same defect one surface down.
+    /// </summary>
+    public const string UnlockKeyUnknown = UnlockKeyCatalogue.UnknownKeyCode;
+
     /// <summary>An actor archetype's level range is inverted, or its reward band is inverted.</summary>
     public const string ArchetypeRangeInvalid = "archetype_range_invalid";
 

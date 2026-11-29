@@ -40,14 +40,6 @@ public sealed record MapGraphValidationResult(IReadOnlyList<MapGraphValidationIs
 /// </summary>
 public static class MapGraphValidator
 {
-    /// <summary>Unlock types that gate a node on content the player must have earned.</summary>
-    private static readonly HashSet<string> KeyBasedUnlockTypes = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "quest",
-        "item",
-        "achievement",
-    };
-
     /// <summary>Validates a single map graph.</summary>
     /// <param name="map">The graph to validate.</param>
     /// <param name="knownRegionSlugs">Optional set of valid region slugs for cross-context checks.</param>
@@ -158,8 +150,7 @@ public static class MapGraphValidator
 
             // A skill-check unlock is a roll against the player's own skill and carries its gate in
             // DiscoverThreshold; only the content-gated types need a key that names a quest/item/achievement.
-            if (!string.IsNullOrWhiteSpace(node.UnlockType) &&
-                KeyBasedUnlockTypes.Contains(node.UnlockType) &&
+            if (UnlockKeyCatalogue.IsContentGated(node.UnlockType) &&
                 string.IsNullOrWhiteSpace(node.UnlockKey))
             {
                 AddError(
@@ -619,12 +610,16 @@ public static class MapGraphValidator
     /// Reports a content-gated node whose key does not name content of the type it is gated on.
     /// </summary>
     /// <remarks>
-    /// The key is resolved against its own unlock type and never against slugs of other kinds: the seeded world
-    /// has gates named after the room they guard (`relic-chamber`, `deepest-chamber` are locations), so a check
-    /// that accepted any slug anywhere would pass exactly the gates that are broken. Reported as a warning, not
-    /// an error: a gate may be authored before the content that satisfies it, and the Foundry write path
-    /// validates drafts. What makes an unresolvable key a build failure is the ratchet over shipped content,
-    /// which compares the unresolved set against the list of gates known to be unauthored.
+    /// <para>
+    /// The resolution rule lives in <see cref="UnlockKeyCatalogue"/> so the zone-location gate rule applies exactly
+    /// the same one: the key is resolved against its own unlock type, a type the caller did not supply is not
+    /// checked, and a skill-check gate is left alone.
+    /// </para>
+    /// <para>
+    /// Reported as a warning, not an error: a gate may be authored before the content that satisfies it, and the
+    /// Foundry write path validates drafts. What makes an unresolvable key a build failure is the ratchet over
+    /// shipped content, which compares the unresolved set against the list of gates known to be unauthored.
+    /// </para>
     /// </remarks>
     private static void ValidateUnlockKeys(
         MapGraph map,
@@ -636,37 +631,18 @@ public static class MapGraphValidator
             return;
         }
 
-        // Rebuilt rather than used directly: both the type and the slug are matched case-insensitively, and a
-        // caller's dictionary may be case-sensitive or list the same type twice under different casing.
-        var knownByType = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (unlockType, slugs) in knownUnlockKeys)
-        {
-            if (!knownByType.TryGetValue(unlockType, out var known))
-            {
-                known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                knownByType[unlockType] = known;
-            }
-
-            known.UnionWith(slugs);
-        }
+        var catalogue = UnlockKeyCatalogue.From(knownUnlockKeys);
 
         foreach (var node in map.Nodes)
         {
-            if (string.IsNullOrWhiteSpace(node.UnlockType) ||
-                string.IsNullOrWhiteSpace(node.UnlockKey) ||
-                !KeyBasedUnlockTypes.Contains(node.UnlockType))
-            {
-                continue;
-            }
-
-            if (!knownByType.TryGetValue(node.UnlockType, out var knownSlugs) || knownSlugs.Contains(node.UnlockKey))
+            if (!catalogue.IsUnknown(node.UnlockType, node.UnlockKey))
             {
                 continue;
             }
 
             AddWarning(
                 issues,
-                "unlock_key_unknown",
+                UnlockKeyCatalogue.UnknownKeyCode,
                 $"Node '{node.Id}' is gated by '{node.UnlockType}' key '{node.UnlockKey}', but no {node.UnlockType} with that slug exists.",
                 map.Id,
                 node.Id);
