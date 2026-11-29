@@ -21,6 +21,7 @@ deleted (git history keeps it).
 | [`github-issue-refresh.md`](github-issue-refresh.md) | ✅ Complete — roadmap + issue bodies | Issue bodies for milestones C, A and B, plus the roadmap refresh. Superseded: every phase it described has shipped. |
 | [`blazor-decommission-and-cleanup.md`](blazor-decommission-and-cleanup.md) | ✅ Complete (W1–W12) | Blazor residue removed, desktop client retired, Identity auth surface removed (tables kept for RBAC). One open question left: whether internal `Veldrath.Contracts` DTOs move next to their feature slices. |
 | [`sveltekit-migration.md`](sveltekit-migration.md) | ✅ Complete (phases 0–6) | Canonical record of the Blazor → SvelteKit migration and the post-migration log. Its three unfinished items (authenticated game-loop coverage, WebView2 smoke, payload drift) now live in the decommission plan as W7–W9. |
+| [`staff-console.md`](staff-console.md) | 🔧 **Live** — opened 2026-11-28; H1–H4 outlined, none shipped | `/staff` shows Admin, Moderator, GameMaster, Curator, Developer and ContentEditor only the panels their permissions allow, and links to Foundry for edits. Later phases add world and reachability views backed by the map graph, a game overlay, Foundry reverse references, and a read-only map list for authors. |
 
 > **All four roadmap milestones (D → C → A → B) are closed**, and `plans/` is now older than the repository
 > around it: these five plans are complete but still present. The convention at the top of this file says a
