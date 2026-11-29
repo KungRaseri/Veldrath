@@ -89,6 +89,68 @@ public class MapEditorEndpointTests(WebAppFactory factory)
             ],
         };
 
+    /// <summary>Posts a validate request for the graph's own id, which is what the editor does.</summary>
+    /// <param name="client">Caller's client.</param>
+    /// <param name="graph">Candidate graph whose id is also the route id.</param>
+    /// <returns>The validate response.</returns>
+    private static Task<HttpResponseMessage> PostValidateAsync(HttpClient client, MapGraphDto graph) =>
+        client.PostAsJsonAsync(
+            $"/api/content/maps/{Uri.EscapeDataString(graph.Id)}/validate",
+            new MapGraphValidationRequest(graph),
+            Json);
+
+    /// <summary>
+    /// A minimal zone graph — an entry node and a reachable way out — used as the candidate a preview is asked
+    /// about. Its owner slug is distinctive so it cannot be mistaken for seeded content.
+    /// </summary>
+    /// <param name="mapId">Id the candidate claims, and the route id it is posted to.</param>
+    /// <param name="targetMapId">Map its exit points at.</param>
+    /// <param name="targetNodeId">Node on that map the exit arrives at.</param>
+    /// <returns>The candidate graph.</returns>
+    private static MapGraphDto CandidateExitingTo(string mapId, string targetMapId, string targetNodeId)
+    {
+        var entryNodeId = $"{mapId}:entry";
+        var exitNodeId = $"{mapId}:exit";
+
+        return new MapGraphDto(
+            mapId,
+            "Zone",
+            "preview-probe",
+            "Preview Probe",
+            string.Empty,
+            entryNodeId,
+            [
+                new MapNodeDto(
+                    entryNodeId, mapId, "EntryPoint", null, "Arrival", string.Empty, null, 0, 0,
+                    true, false, null, null, false, null, null, null, 0),
+                new MapNodeDto(
+                    exitNodeId, mapId, "ZoneExit", null, "Way out", string.Empty, null, 1, 0,
+                    false, true, targetMapId, targetNodeId, false, null, null, null, 10),
+            ],
+            [
+                new MapEdgeDto(Guid.NewGuid(), mapId, entryNodeId, exitNodeId, "East", "Walk", null, true, false),
+            ]);
+    }
+
+    /// <summary>
+    /// Removes the synthetic maps a preview test created, so the shared content database is left as it was
+    /// found for every other test in the collection.
+    /// </summary>
+    /// <param name="mapIds">Ids of the maps to remove.</param>
+    private async Task DeleteMapsAsync(params string[] mapIds)
+    {
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ContentDbContext>();
+
+        foreach (var mapId in mapIds)
+        {
+            var map = await db.Maps.SingleOrDefaultAsync(candidate => candidate.Id == mapId);
+            if (map is not null) db.Maps.Remove(map);
+        }
+
+        await db.SaveChangesAsync();
+    }
+
     [Fact]
     public async Task Reads_RequireAnAccountButNotAContentPermission()
     {
@@ -187,6 +249,268 @@ public class MapEditorEndpointTests(WebAppFactory factory)
         var stored = await ReadMapAsync(client, mapId);
         stored!.Version.Should().Be(graph.Version, "a validate pass must not write");
         stored.Nodes.Single(node => node.Id == exit.Id).TargetNodeId.Should().Be(exit.TargetNodeId);
+    }
+
+    [Fact]
+    public async Task Validate_AnswersAPrivateDraftTargetExactlyLikeAnAbsentOne()
+    {
+        await EnsureAMapAsync();
+
+        // Another author's draft: it is real, but it is not the stranger's to read.
+        var (authorToken, _) = await factory.CreateAccountTokenAsync("MapScope_Author");
+        using var author = factory.CreateClient();
+        author.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", authorToken);
+
+        var created = await author.PostAsJsonAsync(
+            "/api/content/maps",
+            new MapCreateRequest("Zone", "scope-hidden-target", "Scope Hidden Target"),
+            Json);
+        var hidden = (await created.Content.ReadFromJsonAsync<MapGraphDto>(Json))!;
+
+        using var stranger = await AuthedClientAsync("MapScope_Stranger");
+        var candidate = CandidateExitingTo("zone:scope-probe", hidden.Id, $"{hidden.Id}:entry");
+
+        try
+        {
+            var whileHidden = await PostValidateAsync(stranger, candidate);
+            var hiddenBody = await whileHidden.Content.ReadAsStringAsync();
+
+            // Delete the row. The only difference between the two passes is whether the inaccessible map exists.
+            await DeleteMapsAsync(hidden.Id);
+
+            var whenAbsent = await PostValidateAsync(stranger, candidate);
+            var absentBody = await whenAbsent.Content.ReadAsStringAsync();
+
+            whileHidden.StatusCode.Should().Be(HttpStatusCode.OK);
+            whenAbsent.StatusCode.Should().Be(HttpStatusCode.OK);
+
+            var result = JsonSerializer.Deserialize<MapGraphValidationResponse>(hiddenBody, Json)!;
+            result.IsValid.Should().BeFalse("the target is not one this caller may see");
+            result.Issues.Should().Contain(issue => issue.Code == "target_map_unknown");
+
+            absentBody.Should().Be(
+                hiddenBody,
+                "an ordinary account must not be able to tell another author's draft from a map that does not exist");
+        }
+        finally
+        {
+            await DeleteMapsAsync(hidden.Id, candidate.Id);
+        }
+    }
+
+    [Fact]
+    public async Task Validate_KeepsTheCallersOwnDraftAValidTarget()
+    {
+        await EnsureAMapAsync();
+
+        using var author = await AuthedClientAsync("MapScope_OwnAuthor");
+        var created = await author.PostAsJsonAsync(
+            "/api/content/maps",
+            new MapCreateRequest("Zone", "scope-own-target", "Scope Own Target"),
+            Json);
+        var target = (await created.Content.ReadFromJsonAsync<MapGraphDto>(Json))!;
+        var candidate = CandidateExitingTo("zone:scope-own-candidate", target.Id, $"{target.Id}:entry");
+
+        try
+        {
+            var response = await PostValidateAsync(author, candidate);
+
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            var result = (await response.Content.ReadFromJsonAsync<MapGraphValidationResponse>(Json))!;
+            result.IsValid.Should().BeTrue("the author may read the draft their exit points at");
+            result.Issues.Should().NotContain(issue => issue.Code == "target_map_unknown");
+
+            // A preview writes nothing, which is the contract the editor relies on between keystrokes.
+            (await ReadMapAsync(author, target.Id))!.Version.Should().Be(target.Version);
+        }
+        finally
+        {
+            await DeleteMapsAsync(target.Id, candidate.Id);
+        }
+    }
+
+    [Fact]
+    public async Task Validate_KeepsALiveMapAValidTargetForAnOrdinaryAccount()
+    {
+        await EnsureAMapAsync();
+
+        using var author = await AuthedClientAsync("MapScope_LiveAuthor");
+        var created = await author.PostAsJsonAsync(
+            "/api/content/maps",
+            new MapCreateRequest("Zone", "scope-live-target", "Scope Live Target"),
+            Json);
+        var live = (await created.Content.ReadFromJsonAsync<MapGraphDto>(Json))!;
+
+        // Approval is what sets this flag, and a live map is public — so a stranger may point at it.
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ContentDbContext>();
+            var row = await db.Maps.SingleAsync(map => map.Id == live.Id);
+            row.IsActive = true;
+            await db.SaveChangesAsync();
+        }
+
+        using var stranger = await AuthedClientAsync("MapScope_LiveStranger");
+        var candidate = CandidateExitingTo("zone:scope-live-candidate", live.Id, $"{live.Id}:entry");
+
+        try
+        {
+            var response = await PostValidateAsync(stranger, candidate);
+            var result = (await response.Content.ReadFromJsonAsync<MapGraphValidationResponse>(Json))!;
+
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            result.IsValid.Should().BeTrue("a live map is in everyone's world");
+            result.Issues.Should().NotContain(issue => issue.Code == "target_map_unknown");
+        }
+        finally
+        {
+            await DeleteMapsAsync(live.Id, candidate.Id);
+        }
+    }
+
+    [Fact]
+    public async Task Validate_AcceptsADraftForACallerWhoMayReviewIt()
+    {
+        await EnsureAMapAsync();
+
+        var (authorToken, _) = await factory.CreateAccountTokenAsync("MapScope_ReviewAuthor");
+        using var author = factory.CreateClient();
+        author.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", authorToken);
+
+        var created = await author.PostAsJsonAsync(
+            "/api/content/maps",
+            new MapCreateRequest("Zone", "scope-review-target", "Scope Review Target"),
+            Json);
+        var draft = (await created.Content.ReadFromJsonAsync<MapGraphDto>(Json))!;
+        var candidate = CandidateExitingTo("zone:scope-review-candidate", draft.Id, $"{draft.Id}:entry");
+
+        try
+        {
+            using var reviewer = await AuthedClientAsync("MapScope_Reviewer", "Curator");
+            var reviewed = await PostValidateAsync(reviewer, candidate);
+            var reviewedResult = (await reviewed.Content.ReadFromJsonAsync<MapGraphValidationResponse>(Json))!;
+
+            reviewedResult.IsValid.Should().BeTrue("deciding on a draft is the reviewer's job, so they can see it");
+
+            // The same candidate for an ordinary account: the draft is not theirs, so it is not in their world.
+            using var stranger = await AuthedClientAsync("MapScope_ReviewStranger");
+            var scoped = await PostValidateAsync(stranger, candidate);
+            var scopedResult = (await scoped.Content.ReadFromJsonAsync<MapGraphValidationResponse>(Json))!;
+
+            scopedResult.IsValid.Should().BeFalse();
+            scopedResult.Issues.Should().Contain(issue => issue.Code == "target_map_unknown");
+        }
+        finally
+        {
+            await DeleteMapsAsync(draft.Id, candidate.Id);
+        }
+    }
+
+    [Fact]
+    public async Task Validate_StillReportsAnUnknownNodeOnAVisibleMap()
+    {
+        await EnsureAMapAsync();
+
+        using var author = await AuthedClientAsync("MapScope_NodeAuthor");
+        var created = await author.PostAsJsonAsync(
+            "/api/content/maps",
+            new MapCreateRequest("Zone", "scope-node-target", "Scope Node Target"),
+            Json);
+        var target = (await created.Content.ReadFromJsonAsync<MapGraphDto>(Json))!;
+
+        // Visible target, absent node: the rule that keeps a typo out of a pickable exit is not a visibility
+        // question, so scoping the snapshot must leave it alone.
+        var candidate = CandidateExitingTo("zone:scope-node-candidate", target.Id, $"{target.Id}:ghost");
+
+        try
+        {
+            var response = await PostValidateAsync(author, candidate);
+            var result = (await response.Content.ReadFromJsonAsync<MapGraphValidationResponse>(Json))!;
+
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            result.IsValid.Should().BeFalse();
+            result.Issues.Should().Contain(issue => issue.Code == "target_node_unknown");
+        }
+        finally
+        {
+            await DeleteMapsAsync(target.Id, candidate.Id);
+        }
+    }
+
+    [Fact]
+    public async Task Validate_JudgesACandidateForAHiddenIdFromTheSubmittedGraph()
+    {
+        await EnsureAMapAsync();
+
+        var (authorToken, _) = await factory.CreateAccountTokenAsync("MapScope_HiddenIdAuthor");
+        using var author = factory.CreateClient();
+        author.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", authorToken);
+
+        var created = await author.PostAsJsonAsync(
+            "/api/content/maps",
+            new MapCreateRequest("Zone", "scope-private-id", "Scope Private Id"),
+            Json);
+        var hidden = (await created.Content.ReadFromJsonAsync<MapGraphDto>(Json))!;
+
+        // The candidate reuses the hidden map's id but names its own entry node, and exits to a node that exists
+        // only on the stored row. Visibility removed that row, so the submitted graph is the world.
+        var entryNodeId = $"{hidden.Id}:arrival";
+        var exitNodeId = $"{hidden.Id}:exit";
+        var candidate = new MapGraphDto(
+            hidden.Id,
+            "Zone",
+            "preview-probe",
+            "Preview Probe",
+            string.Empty,
+            entryNodeId,
+            [
+                new MapNodeDto(
+                    entryNodeId, hidden.Id, "EntryPoint", null, "Arrival", string.Empty, null, 0, 0,
+                    true, false, null, null, false, null, null, null, 0),
+                new MapNodeDto(
+                    exitNodeId, hidden.Id, "ZoneExit", null, "Way out", string.Empty, null, 1, 0,
+                    false, true, hidden.Id, $"{hidden.Id}:entry", false, null, null, null, 10),
+            ],
+            [
+                new MapEdgeDto(Guid.NewGuid(), hidden.Id, entryNodeId, exitNodeId, "East", "Walk", null, true, false),
+            ]);
+
+        using var stranger = await AuthedClientAsync("MapScope_HiddenIdStranger");
+
+        try
+        {
+            var response = await PostValidateAsync(stranger, candidate);
+            var body = await response.Content.ReadAsStringAsync();
+            var result = JsonSerializer.Deserialize<MapGraphValidationResponse>(body, Json)!;
+
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            result.IsValid.Should().BeFalse("the stored row's entry node is not part of the submitted graph");
+            result.Issues.Should().Contain(issue => issue.Code == "target_node_unknown");
+            result.Issues.Should().NotContain(
+                issue => issue.Code == "target_map_unknown",
+                "the candidate's own id is the map it exits to, and it was submitted");
+            body.Should().NotContain("Scope Private Id", "nothing persisted on the hidden row may be echoed back");
+        }
+        finally
+        {
+            await DeleteMapsAsync(hidden.Id, candidate.Id);
+        }
+    }
+
+    [Fact]
+    public async Task Validate_RequiresASignedInAccount()
+    {
+        var candidate = CandidateExitingTo(
+            "zone:scope-anon-probe",
+            "zone:scope-anon-target",
+            "zone:scope-anon-target:entry");
+
+        using var anonymous = factory.CreateClient();
+        var response = await PostValidateAsync(anonymous, candidate);
+
+        response.StatusCode.Should().Be(
+            HttpStatusCode.Unauthorized,
+            "the preview answers questions about the world, so it has to know who is asking");
     }
 
     [Fact]

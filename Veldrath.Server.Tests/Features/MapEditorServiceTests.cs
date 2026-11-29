@@ -72,6 +72,35 @@ public class MapEditorServiceTests
             Nodes = graph.Nodes.Select(node => node.Id == nodeId ? change(node) : node).ToList(),
         };
 
+    /// <summary>
+    /// A minimal zone graph — an entry node and a reachable way out — used as the candidate a preview is asked
+    /// about. Its owner slug is distinctive so it cannot be mistaken for seeded content.
+    /// </summary>
+    private static MapGraphDto CandidateExitingTo(string mapId, string targetMapId, string targetNodeId)
+    {
+        var entryNodeId = $"{mapId}:entry";
+        var exitNodeId = $"{mapId}:exit";
+
+        return new MapGraphDto(
+            mapId,
+            "Zone",
+            "preview-probe",
+            "Preview Probe",
+            string.Empty,
+            entryNodeId,
+            [
+                new MapNodeDto(
+                    entryNodeId, mapId, "EntryPoint", null, "Arrival", string.Empty, null, 0, 0,
+                    true, false, null, null, false, null, null, null, 0),
+                new MapNodeDto(
+                    exitNodeId, mapId, "ZoneExit", null, "Way out", string.Empty, null, 1, 0,
+                    false, true, targetMapId, targetNodeId, false, null, null, null, 10),
+            ],
+            [
+                new MapEdgeDto(Guid.NewGuid(), mapId, entryNodeId, exitNodeId, "East", "Walk", null, true, false),
+            ]);
+    }
+
     [Fact]
     public async Task CreateDraftAsync_MakesAnInactiveMapWithOneEntryNode()
     {
@@ -538,7 +567,7 @@ public class MapEditorServiceTests
         var exitNode = graph.Nodes.Single(node => node.Id.EndsWith("exit:region:varenmark", StringComparison.Ordinal));
         var broken = WithNode(graph, exitNode.Id, node => node with { TargetNodeId = "ghost" });
 
-        var result = await editor.ValidateAsync(HalrowMapId, broken);
+        var result = await editor.ValidateAsync(HalrowMapId, broken, Editor);
 
         result.IsValid.Should().BeFalse();
         result.Issues.Should().Contain(issue => issue.Code == "target_node_unknown");
@@ -555,7 +584,7 @@ public class MapEditorServiceTests
 
         var graph = (await editor.GetAsync(HalrowMapId, Editor))!;
 
-        var result = await editor.ValidateAsync(HalrowMapId, graph);
+        var result = await editor.ValidateAsync(HalrowMapId, graph, Editor);
 
         result.IsValid.Should().BeTrue();
         result.Issues.Should().NotContain(issue => issue.Severity == "Error");
@@ -572,10 +601,244 @@ public class MapEditorServiceTests
 
         var graph = (await editor.GetAsync(HalrowMapId, Editor))!;
 
-        var result = await editor.ValidateAsync(HalrowMapId, graph with { Id = "zone:crestfall" });
+        var result = await editor.ValidateAsync(HalrowMapId, graph with { Id = "zone:crestfall" }, Editor);
 
         result.IsValid.Should().BeFalse();
         result.Issues.Should().ContainSingle(issue => issue.Code == "request_invalid");
+    }
+
+    [Fact]
+    public async Task ValidateAsync_AnswersAHiddenDraftTargetExactlyLikeAnAbsentOne()
+    {
+        var (db, editor) = await SeededAsync();
+        await using var _ = db;
+
+        var (hidden, hiddenError) = await editor.CreateDraftAsync(
+            new MapCreateRequest("Zone", "private-draft-target", "A Private Draft"),
+            Guid.NewGuid());
+        hiddenError.Should().BeNull();
+
+        var stranger = new MapCaller(Guid.NewGuid(), CanManageAny: false, CanReview: false);
+        var candidate = CandidateExitingTo("zone:preview-probe", hidden!.Id, $"{hidden.Id}:entry");
+
+        var whileHidden = await editor.ValidateAsync(candidate.Id, candidate, stranger);
+
+        // Delete the row: the only difference between the two passes is whether the inaccessible draft exists.
+        db.Maps.Remove(await db.Maps.SingleAsync(map => map.Id == hidden.Id));
+        await db.SaveChangesAsync();
+
+        var whenAbsent = await editor.ValidateAsync(candidate.Id, candidate, stranger);
+
+        whileHidden.IsValid.Should().BeFalse();
+        whileHidden.Issues.Should().Contain(issue => issue.Code == "target_map_unknown");
+
+        // The same answer, issue for issue: an ordinary account cannot tell another author's draft from a map
+        // that was never written, which is the whole point of scoping the preview.
+        whenAbsent.Should().BeEquivalentTo(whileHidden);
+        whenAbsent.Issues.Should().OnlyContain(issue => issue.MapId == null || issue.MapId == candidate.Id);
+    }
+
+    [Fact]
+    public async Task ValidateAsync_KeepsTheCallersOwnDraftAValidTarget()
+    {
+        var (db, editor) = await SeededAsync();
+        await using var _ = db;
+
+        var author = new MapCaller(Guid.NewGuid(), CanManageAny: false, CanReview: false);
+        var (own, ownError) = await editor.CreateDraftAsync(
+            new MapCreateRequest("Zone", "my-own-target", "My Own Target"),
+            author.AccountId);
+        ownError.Should().BeNull();
+
+        var candidate = CandidateExitingTo("zone:my-own-candidate", own!.Id, $"{own.Id}:entry");
+        var result = await editor.ValidateAsync(candidate.Id, candidate, author);
+
+        result.IsValid.Should().BeTrue("the author may read the draft they are pointing at");
+        result.Issues.Should().NotContain(issue => issue.Code == "target_map_unknown");
+    }
+
+    [Fact]
+    public async Task ValidateAsync_KeepsALiveMapAValidTargetForAnyCaller()
+    {
+        var (db, editor) = await SeededAsync();
+        await using var _ = db;
+
+        var (live, _) = await editor.CreateDraftAsync(
+            new MapCreateRequest("Zone", "live-target-zone", "A Live Zone"),
+            Guid.NewGuid());
+        var liveMap = live!;
+        var row = await db.Maps.SingleAsync(map => map.Id == liveMap.Id);
+        row.IsActive = true;
+        await db.SaveChangesAsync();
+
+        var stranger = new MapCaller(Guid.NewGuid(), CanManageAny: false, CanReview: false);
+        var candidate = CandidateExitingTo("zone:live-target-candidate", liveMap.Id, $"{liveMap.Id}:entry");
+        var result = await editor.ValidateAsync(candidate.Id, candidate, stranger);
+
+        result.IsValid.Should().BeTrue("a live map is public, so it is a target for everyone");
+        result.Issues.Should().NotContain(issue => issue.Code == "target_map_unknown");
+    }
+
+    [Fact]
+    public async Task ValidateAsync_AcceptsADraftTheCallerMayReviewAsATarget()
+    {
+        var (db, editor) = await SeededAsync();
+        await using var _ = db;
+
+        var (draft, _) = await editor.CreateDraftAsync(
+            new MapCreateRequest("Zone", "reviewable-draft", "A Reviewable Draft"),
+            Guid.NewGuid());
+
+        var candidate = CandidateExitingTo("zone:reviewer-candidate", draft!.Id, $"{draft.Id}:entry");
+
+        var reviewer = new MapCaller(Guid.NewGuid(), CanManageAny: false, CanReview: true);
+        var reviewed = await editor.ValidateAsync(candidate.Id, candidate, reviewer);
+
+        reviewed.IsValid.Should().BeTrue("a reviewer reads every draft, so it is a target for them");
+        reviewed.Issues.Should().NotContain(issue => issue.Code == "target_map_unknown");
+
+        // The same candidate for an ordinary account: the draft is not theirs, so it is not in their world.
+        var stranger = new MapCaller(Guid.NewGuid(), CanManageAny: false, CanReview: false);
+        var scoped = await editor.ValidateAsync(candidate.Id, candidate, stranger);
+
+        scoped.IsValid.Should().BeFalse();
+        scoped.Issues.Should().Contain(issue => issue.Code == "target_map_unknown");
+    }
+
+    [Fact]
+    public async Task ValidateAsync_StillReportsAnUnknownNodeOnAVisibleMap()
+    {
+        var (db, editor) = await SeededAsync();
+        await using var _ = db;
+
+        var author = new MapCaller(Guid.NewGuid(), CanManageAny: false, CanReview: false);
+        var (own, _) = await editor.CreateDraftAsync(
+            new MapCreateRequest("Zone", "node-check-target", "Node Check Target"),
+            author.AccountId);
+
+        // Visible target, absent node: the rule that keeps a typo out of a pickable exit still applies.
+        var candidate = CandidateExitingTo("zone:node-check-candidate", own!.Id, $"{own.Id}:ghost");
+        var result = await editor.ValidateAsync(candidate.Id, candidate, author);
+
+        result.IsValid.Should().BeFalse();
+        result.Issues.Should().Contain(issue => issue.Code == "target_node_unknown");
+    }
+
+    [Fact]
+    public async Task ValidateAsync_ValidatesAnUnsavedCandidateFromItsOwnNodes()
+    {
+        var (db, editor) = await SeededAsync();
+        await using var _ = db;
+
+        // Nothing is stored under this id, and the exit points back into the submitted graph: a validate-before-
+        // create has to judge the graph it was handed, which is what makes a self-reference resolvable at all.
+        var candidate = CandidateExitingTo(
+            "zone:unsaved-preview",
+            "zone:unsaved-preview",
+            "zone:unsaved-preview:entry");
+        var author = new MapCaller(Guid.NewGuid(), CanManageAny: false, CanReview: false);
+
+        var result = await editor.ValidateAsync(candidate.Id, candidate, author);
+
+        result.IsValid.Should().BeTrue();
+        result.Issues.Should().NotContain(issue =>
+            issue.Code == "target_map_unknown" || issue.Code == "target_node_unknown");
+    }
+
+    [Fact]
+    public async Task ValidateAsync_JudgesACandidateForAHiddenIdFromTheSubmittedGraph()
+    {
+        var (db, editor) = await SeededAsync();
+        await using var _ = db;
+
+        var (hidden, _) = await editor.CreateDraftAsync(
+            new MapCreateRequest("Zone", "stored-private-draft", "Stored Private Draft"),
+            Guid.NewGuid());
+
+        // The candidate reuses the hidden map's id and exits to a node that exists only on the stored row the
+        // caller cannot read. The submitted graph is the world, so that node is unknown.
+        var entryNodeId = $"{hidden!.Id}:arrival";
+        var exitNodeId = $"{hidden.Id}:exit";
+        var candidate = new MapGraphDto(
+            hidden.Id,
+            "Zone",
+            "preview-probe",
+            "Preview Probe",
+            string.Empty,
+            entryNodeId,
+            [
+                new MapNodeDto(
+                    entryNodeId, hidden.Id, "EntryPoint", null, "Arrival", string.Empty, null, 0, 0,
+                    true, false, null, null, false, null, null, null, 0),
+                new MapNodeDto(
+                    exitNodeId, hidden.Id, "ZoneExit", null, "Way out", string.Empty, null, 1, 0,
+                    false, true, hidden.Id, $"{hidden.Id}:entry", false, null, null, null, 10),
+            ],
+            [
+                new MapEdgeDto(Guid.NewGuid(), hidden.Id, entryNodeId, exitNodeId, "East", "Walk", null, true, false),
+            ]);
+
+        var stranger = new MapCaller(Guid.NewGuid(), CanManageAny: false, CanReview: false);
+        var result = await editor.ValidateAsync(candidate.Id, candidate, stranger);
+
+        result.IsValid.Should().BeFalse("the stored row's entry node is not part of the submitted graph");
+        result.Issues.Should().Contain(issue => issue.Code == "target_node_unknown");
+        result.Issues.Should().NotContain(issue => issue.Code == "target_map_unknown");
+    }
+
+    [Fact]
+    public async Task ValidateAsync_DoesNotAttributeASiblingsCrossMapErrorToTheCandidate()
+    {
+        var (db, editor) = await SeededAsync();
+        await using var _ = db;
+
+        var callerAccount = Guid.NewGuid();
+        var caller = new MapCaller(callerAccount, CanManageAny: false, CanReview: false);
+
+        // Someone else's hidden draft, which the caller's own map exits to. Visibility removes it from the
+        // caller's world, and the sibling's exit is what used to surface as a cross-map error on this pass.
+        var (hidden, _) = await editor.CreateDraftAsync(
+            new MapCreateRequest("Zone", "hidden-neighbour", "Hidden Neighbour"),
+            Guid.NewGuid());
+
+        var (own, _) = await editor.CreateDraftAsync(
+            new MapCreateRequest("Zone", "own-neighbour", "Own Neighbour"),
+            callerAccount);
+
+        var ownGraph = (await editor.GetAsync(own!.Id, caller))!;
+        var neighbourExit = new MapNodeDto(
+            $"{own.Id}:exit",
+            own.Id,
+            "ZoneExit",
+            null,
+            "A collaborator's door",
+            string.Empty,
+            null,
+            1,
+            0,
+            false,
+            true,
+            hidden!.Id,
+            $"{hidden.Id}:entry",
+            false,
+            null,
+            null,
+            null,
+            10);
+        var saved = await editor.SaveAsync(
+            own.Id,
+            ownGraph with { Nodes = [.. ownGraph.Nodes, neighbourExit] },
+            ownGraph.Version,
+            caller);
+        saved.Success.Should().BeTrue("the whole catalog knows the hidden map, so the author's save is accepted");
+
+        var candidate = CandidateExitingTo("zone:own-candidate", $"{own.Id}", $"{own.Id}:entry");
+        var result = await editor.ValidateAsync(candidate.Id, candidate, caller);
+
+        result.IsValid.Should().BeTrue(
+            "a sibling's broken exit is the sibling's issue; only this candidate's graph is reported");
+        result.Issues.Should().NotContain(issue => issue.Code == "target_map_unknown");
+        result.Issues.Should().OnlyContain(issue => issue.MapId == null || issue.MapId == candidate.Id);
     }
 
     [Fact]
