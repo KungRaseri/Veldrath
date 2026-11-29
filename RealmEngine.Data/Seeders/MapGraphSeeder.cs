@@ -1,4 +1,4 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using RealmEngine.Data.Entities;
 using RealmEngine.Data.Persistence;
 using RealmEngine.Shared.Models;
@@ -43,7 +43,14 @@ namespace RealmEngine.Data.Seeders;
 /// A zone's arrival location is the location a character wakes on when they arrive with no recorded position:
 /// <c>Traits.IsTutorialStart</c>, else the zone's visible <c>Traits.SafeRespawn</c> location, else its first visible
 /// location, else its first location. That is content, not authoring — the same columns the server already reads to
-/// decide where a dead character wakes.
+/// decide where a dead character wakes. It may itself be hidden (the tutorial camp is), because a character can be
+/// placed on a hidden node they occupy.
+/// </para>
+/// <para>
+/// A <em>door</em> is stricter: it lands on the first <em>visible</em> location, because
+/// <c>TravelToNodeHubCommand</c> refuses a hidden destination the character has not discovered. Landing doors on the
+/// tutorial camp made Crestfall one-way; the landing picker never chooses a hidden location while a visible one
+/// exists.
 /// </para>
 /// <para>
 /// This seeder is bootstrap-only: it returns as soon as <c>Maps</c> holds a row, exactly as before. An already-seeded
@@ -207,13 +214,15 @@ public static class MapGraphSeeder
 
         ValidateConnections(connections, locationsBySlug, zonesById, regionsById);
 
-        // An exit node has to name the node it lands on, so every zone's arrival node is resolved once, up front.
-        var arrivalNodeByZone = Zones
+        // An exit node has to name the node it lands on, so every zone's landing node is resolved once, up front. The
+        // landing picker is visibility-first: a door that lands on a hidden node is a door the handler refuses until
+        // its unlock is granted, and the tutorial camp's unlock never is.
+        var landingNodeByZone = Zones
             .Where(zone => locationsByZone.ContainsKey(zone.Id))
             .ToDictionary(
                 zone => zone.Id,
-                zone => PickArrival(locationsByZone[zone.Id]) is { } arrival
-                    ? LocationNodeId(zone.Id, arrival.Slug)
+                zone => PickLanding(locationsByZone[zone.Id]) is { } landing
+                    ? LocationNodeId(zone.Id, landing.Slug)
                     : null,
                 StringComparer.Ordinal);
 
@@ -251,7 +260,7 @@ public static class MapGraphSeeder
                 connections,
                 zonesById,
                 regionsById,
-                arrivalNodeByZone));
+                landingNodeByZone));
         }
 
         return maps;
@@ -412,7 +421,7 @@ public static class MapGraphSeeder
         IReadOnlyList<ZoneLocationConnection> connections,
         IReadOnlyDictionary<string, ZoneSpec> zonesById,
         IReadOnlyDictionary<string, RegionSpec> regionsById,
-        IReadOnlyDictionary<string, string?> arrivalNodeByZone)
+        IReadOnlyDictionary<string, string?> landingNodeByZone)
     {
         var map = new Map
         {
@@ -478,7 +487,7 @@ public static class MapGraphSeeder
 
             var (displayName, description, iconKey, nodeType, targetMapId, targetNodeId) = kind == "zone"
                 ? ($"Road to {zonesById[target].Name}", zonesById[target].Description, "exit_to_app",
-                    MapNodeType.ZoneExit, $"zone:{target}", arrivalNodeByZone.GetValueOrDefault(target))
+                    MapNodeType.ZoneExit, $"zone:{target}", landingNodeByZone.GetValueOrDefault(target))
                 : ($"Road to {regionsById[target].Name}", regionsById[target].Description, "public",
                     MapNodeType.RegionExit, $"region:{target}", $"region:{target}");
 
@@ -546,17 +555,33 @@ public static class MapGraphSeeder
     /// <summary>The node id a zone's location is placed at.</summary>
     private static string LocationNodeId(string zoneId, string slug) => $"zone:{zoneId}:location:{slug}";
 
-    /// <summary>Picks the location a character arriving in the zone stands on.</summary>
+    /// <summary>Picks the location a character arriving in the zone stands on, as the board's entry.</summary>
     /// <remarks>
     /// Tutorial start first (it is where a new character wakes), then the zone's visible safe-respawn location, then
     /// its first visible location, then its first location. Every one of those is a content column the server already
     /// reads; nothing is authored here, so a zone whose respawn point moves moves its arrival with it.
+    /// <para>
+    /// This result may be hidden: the tutorial camp is. That is correct for a board's entry, because a character is
+    /// <em>placed</em> there rather than walking in. Doors use <see cref="PickLanding"/> instead.
+    /// </para>
     /// </remarks>
     private static ZoneLocation? PickArrival(IReadOnlyList<ZoneLocation> locations) =>
         locations.FirstOrDefault(location => location.Traits.IsTutorialStart == true)
         ?? locations.FirstOrDefault(location => location.Traits.SafeRespawn == true && location.Traits.IsHidden != true)
         ?? locations.FirstOrDefault(location => location.Traits.IsHidden != true)
         ?? locations.FirstOrDefault(location => location.Traits.SafeRespawn == true)
+        ?? locations.FirstOrDefault();
+
+    /// <summary>Picks the location a door into the zone lands on: a place any character may enter.</summary>
+    /// <remarks>
+    /// Never a hidden location while a visible one exists. <c>TravelToNodeHubCommand</c> refuses a hidden destination
+    /// unless the character holds its unlock, and the tutorial camp's unlock is never granted — so landing Crestfall's
+    /// doors on the camp made the starter town one-way. A hidden location is only the fallback when the whole zone is
+    /// hidden, where there is no enterable alternative to pick.
+    /// </remarks>
+    private static ZoneLocation? PickLanding(IReadOnlyList<ZoneLocation> locations) =>
+        locations.FirstOrDefault(location => location.Traits.SafeRespawn == true && location.Traits.IsHidden != true)
+        ?? locations.FirstOrDefault(location => location.Traits.IsHidden != true)
         ?? locations.FirstOrDefault();
 
     /// <summary>The location's map description, derived from the location and its zone.</summary>
@@ -636,6 +661,10 @@ public static class MapGraphSeeder
             ToNodeId = toNodeId,
             Direction = direction.Value,
             EdgeType = edgeType,
+            // Labels are authoring metadata and the connection table has no label column to derive one from: the old
+            // hand-written graph carried names like `field-track`, and inventing them here would be authored content
+            // again. Nothing in the player map renders an edge label (Foundry edits them), so the derivation leaves
+            // the column empty until a row can justify a value. `ConnectionType` is a road's character, not a name.
             Label = null,
             IsTraversable = true,
             IsHidden = false,

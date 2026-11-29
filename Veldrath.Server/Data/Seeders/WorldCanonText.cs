@@ -1,4 +1,4 @@
-﻿namespace Veldrath.Server.Data.Seeders;
+namespace Veldrath.Server.Data.Seeders;
 
 /// <summary>A canonical name and description pair for one seeded world row.</summary>
 /// <param name="Name">The display name the row ships with (the <c>DisplayName</c> of a map node).</param>

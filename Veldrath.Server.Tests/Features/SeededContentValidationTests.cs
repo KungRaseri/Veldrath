@@ -1,4 +1,4 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using RealmEngine.Core.Features.Achievements.Services;
 using RealmEngine.Data.Entities;
@@ -242,9 +242,16 @@ public class SeededContentValidationTests
     public async Task The_seeded_world_reports_only_the_derived_entry_point_warning()
     {
         // The map graph is derived from the connection rows now, so the artificial arrival node it used to carry is
-        // gone: a zone board's entry point is the location a character arrives on. The validator still expects an
-        // `EntryPoint`-typed node there and reports `entry_type_mismatch` once per zone board — that is the one
-        // expected warning, and this test is the ratchet around it: any other warning, and any error, fails here.
+        // gone: a zone board's entry point is the visible location a character arrives on. Two warnings are expected,
+        // and this test is the ratchet around them — any other warning, and any error, fails here:
+        //
+        // * `entry_type_mismatch`, once per zone board: the validator still expects an `EntryPoint`-typed node at
+        //   `Map.EntryNodeId`, and there is deliberately no arrival node left to satisfy it (t_a0dfdc10 decides
+        //   whether that rule should change).
+        // * `map_unreachable zone:playground`, once: the dev sandbox is entered by command and no board points at it,
+        //   which is the property `SeedAsync_LeavesTheDevSandboxUnreachableByWalking` pins. It was there before this
+        //   derivation and appears only when `liveMapIds` is supplied, the way the Foundry write path supplies it.
+
         await using var probe = new SeededContentProbe();
         await using var content = await probe.CreateContextAsync();
 
@@ -254,6 +261,13 @@ public class SeededContentValidationTests
             .AsNoTracking()
             .ToListAsync();
 
+        // Built exactly as MapEditorService builds it: every active map is a live map, so a live map no door reaches
+        // is reported. Without this set the guard would not see the configuration production validates in.
+        var liveMapIds = maps
+            .Where(map => map.IsActive)
+            .Select(map => map.Id)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         var result = MapGraphValidator.ValidateWorld(
             maps.Select(ToGraph).ToList(),
             knownRegionSlugs: maps.Where(map => map.MapType == MapType.Region).Select(map => map.OwnerId)
@@ -261,7 +275,8 @@ public class SeededContentValidationTests
             knownZoneSlugs: maps.Where(map => map.MapType == MapType.Zone).Select(map => map.OwnerId)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase),
             knownLocationSlugs: (await content.ZoneLocations.AsNoTracking().Select(location => location.Slug).ToListAsync())
-                .ToHashSet(StringComparer.OrdinalIgnoreCase));
+                .ToHashSet(StringComparer.OrdinalIgnoreCase),
+            liveMapIds: liveMapIds);
 
         var errors = result.Issues
             .Where(issue => issue.Severity == MapGraphValidationSeverity.Error)
@@ -275,11 +290,18 @@ public class SeededContentValidationTests
             .GroupBy(issue => issue.Code, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
 
-        warnings.Should().ContainSingle()
-            .Which.Key.Should().Be("entry_type_mismatch");
+        warnings.Should().ContainKeys("entry_type_mismatch", "map_unreachable");
+        warnings.Should().HaveCount(2, "no warning outside the two justified codes may appear");
+
         warnings["entry_type_mismatch"].Should().Be(
             maps.Count(map => map.MapType == MapType.Zone),
             "one per zone board: the entry is a real location, and there is no arrival node left to satisfy the rule");
+
+        warnings["map_unreachable"].Should().Be(1);
+        result.Issues
+            .Where(issue => issue.Code == "map_unreachable")
+            .Select(issue => issue.MapId)
+            .Should().Equal("zone:playground");
     }
 
     [Fact]

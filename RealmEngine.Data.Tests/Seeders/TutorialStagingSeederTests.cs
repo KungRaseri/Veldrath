@@ -1,4 +1,4 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using RealmEngine.Data.Entities;
 using RealmEngine.Data.Persistence;
 using RealmEngine.Data.Seeders;
@@ -127,9 +127,11 @@ public class TutorialStagingSeederTests
     {
         // The staging point is a ZoneLocation like any other, and the map graph is derived from the location rows: the
         // camp is the zone's IsTutorialStart location, so the derivation makes its node the board's entry, and its
-        // hidden-ness comes from Traits.IsHidden rather than from a seeder-side list. The road into the square is one
-        // way because the connection row is one way — a road back would put the staging point permanently into
-        // Crestfall's walkable graph, which is the one thing hiding the location is for.
+        // hidden-ness comes from Traits.IsHidden rather than from a seeder-side list. The board's entry may be hidden
+        // because a new character is *placed* on it; doors into the zone land on the first visible location instead
+        // (`MapGraphSeeder.PickLanding`). The road into the square is one way because the connection row is one way —
+        // a road back would put the staging point permanently into Crestfall's walkable graph, which is the one thing
+        // hiding the location is for.
         await using var db = CreateDbContext();
 
         await ZoneLocationsSeeder.SeedAsync(db);

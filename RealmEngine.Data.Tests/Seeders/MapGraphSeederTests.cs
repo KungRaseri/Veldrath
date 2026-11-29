@@ -79,9 +79,11 @@ public class MapGraphSeederTests
             locations.Count + 4 + markers + doors,
             "nodes = one per active location + one per region + one marker per zone + one door per derived destination");
 
-        // Edges: one per traversable row, plus the home-region door a zone with no row home still needs, plus the
-        // region boards' marker chain. Measured on the seeded content: 134 rows + 16 rowless home doors + 32 chain
-        // edges = 182 … the difference from the total is the rows that already lead home.
+        // Edges: one per traversable row on the zone board it leaves, plus the home-region door a zone with no row
+        // home still needs, plus the region boards' marker chain and the borders the cross-region rows declare.
+        // Measured on the seeded content: 134 row edges + 36 region-board chain edges (varenmark 12 + greymoor 8 +
+        // saltcliff 8 + cinderplain 8) + 12 region-border edges (6 cross-region rows, two directions each) + 16
+        // rowless home doors = 198.
         var edges = maps.SelectMany(map => map.Edges).Count();
         edges.Should().BeGreaterThanOrEqualTo(rows.Count);
         edges.Should().Be(198,
@@ -189,6 +191,62 @@ public class MapGraphSeederTests
             return $"zone:{zoneId}|zone:{zoneId}:location:{row.FromLocationSlug}|{to}";
         }).ToHashSet(StringComparer.Ordinal);
 
+        // The region each zone's marker sits on: `Zone.RegionId` as the region boards show it. The dev sandbox has no
+        // marker, and it has no cross-region row either, so its absence is not a hole here.
+        var zoneRegion = maps
+            .Where(map => map.MapType == MapType.Region)
+            .SelectMany(map => map.Nodes
+                .Where(node => node.NodeType == MapNodeType.Zone)
+                .Select(node => (ZoneId: node.RefId!, map.OwnerId)))
+            .ToDictionary(entry => entry.ZoneId, entry => entry.OwnerId, StringComparer.Ordinal);
+
+        // A region board's marker chain is entry → first marker → … in SortOrder, walked both ways.
+        var chainEdges = new HashSet<(string MapId, string From, string To)>();
+        foreach (var region in maps.Where(map => map.MapType == MapType.Region))
+        {
+            var path = new List<string> { region.EntryNodeId! };
+            path.AddRange(region.Nodes
+                .Where(node => node.NodeType == MapNodeType.Zone)
+                .OrderBy(node => node.SortOrder)
+                .Select(node => node.Id));
+
+            for (var index = 0; index < path.Count - 1; index++)
+            {
+                chainEdges.Add((region.Id, path[index], path[index + 1]));
+                chainEdges.Add((region.Id, path[index + 1], path[index]));
+            }
+        }
+
+        // A border the rows declare puts an entry↔portal pair on the source region's board, in both directions.
+        var borderEdges = new HashSet<(string MapId, string From, string To)>();
+        foreach (var row in rows.Where(row => row.ToRegionId is { Length: > 0 }))
+        {
+            if (!zoneRegion.TryGetValue(zoneOfLocation[row.FromLocationSlug], out var sourceRegion)) continue;
+            if (string.Equals(row.ToRegionId, sourceRegion, StringComparison.Ordinal)) continue;
+
+            var regionMapId = $"region:{sourceRegion}";
+            var regionNodeId = $"region:{sourceRegion}";
+            var portalId = $"region:{sourceRegion}:exit:{row.ToRegionId}";
+            borderEdges.Add((regionMapId, regionNodeId, portalId));
+            borderEdges.Add((regionMapId, portalId, regionNodeId));
+        }
+
+        // A zone with no row leading to its own region still needs its way home; the entry location takes that road.
+        // The derivation only ever adds that edge for the zone's own-region door, so "entry → RegionExit with no row
+        // from this zone to that region" is exact — including the marker-less dev sandbox.
+        var zoneRegionsWithARow = rows
+            .Where(row => row.ToRegionId is { Length: > 0 })
+            .Select(row => (Zone: zoneOfLocation[row.FromLocationSlug], Region: row.ToRegionId!))
+            .ToHashSet();
+
+        var rowlessHomeEdges = maps
+            .Where(map => map.MapType == MapType.Zone)
+            .SelectMany(map => map.Nodes
+                .Where(node => node.NodeType == MapNodeType.RegionExit)
+                .Where(node => !zoneRegionsWithARow.Contains((map.OwnerId, node.RefId!)))
+                .Select(node => (MapId: map.Id, From: map.EntryNodeId!, node.Id)))
+            .ToHashSet();
+
         var unjustified = new List<string>();
 
         foreach (var map in maps)
@@ -198,17 +256,13 @@ public class MapGraphSeederTests
                 if (map.MapType == MapType.Zone && rowEdges.Contains($"{map.Id}|{edge.FromNodeId}|{edge.ToNodeId}"))
                     continue;
 
-                var from = map.Nodes.Single(node => node.Id == edge.FromNodeId);
-                var to = map.Nodes.Single(node => node.Id == edge.ToNodeId);
-
-                // A region board is derived from `Zone.RegionId`: the region node and its markers are chained so the
-                // board can be walked.
-                if (map.MapType == MapType.Region && (from.NodeType == MapNodeType.EntryPoint || to.NodeType == MapNodeType.EntryPoint
-                                                      || (from.NodeType == MapNodeType.Zone && to.NodeType == MapNodeType.Zone)))
+                if (chainEdges.Contains((map.Id, edge.FromNodeId, edge.ToNodeId)))
                     continue;
 
-                // A zone with no row home still needs its door, and the arrival location takes the road.
-                if (map.EntryNodeId == from.Id && to.NodeType == MapNodeType.RegionExit)
+                if (borderEdges.Contains((map.Id, edge.FromNodeId, edge.ToNodeId)))
+                    continue;
+
+                if (rowlessHomeEdges.Contains((map.Id, edge.FromNodeId, edge.ToNodeId)))
                     continue;
 
                 unjustified.Add($"{map.Id} → {edge.FromNodeId} → {edge.ToNodeId}");
@@ -216,6 +270,78 @@ public class MapGraphSeederTests
         }
 
         unjustified.Should().BeEmpty("an edge no row justifies is a road the world does not have");
+    }
+
+    [Fact]
+    public async Task SeedAsync_EveryDoorLandsOnANodeAnyCharacterMayStandOn()
+    {
+        // The failure this pins: with the tutorial camp first in PickArrival, the camp became every Crestfall door's
+        // landing node, and TravelToNodeHubCommand refuses a hidden destination without its unlock — so the starter
+        // town was one-way. A door has to name a node a character with no unlocks can enter.
+        await using var db = await SeedAsync();
+
+        var maps = await LoadMapsAsync(db);
+        var mapsById = maps.ToDictionary(map => map.Id, StringComparer.Ordinal);
+        var failures = new List<string>();
+
+        foreach (var map in maps)
+        {
+            foreach (var door in map.Nodes.Where(node => node.NodeType is MapNodeType.ZoneExit or MapNodeType.RegionExit))
+            {
+                if (door.TargetMapId is not { Length: > 0 } targetMapId)
+                {
+                    failures.Add($"{door.Id} names no target map");
+                    continue;
+                }
+
+                if (!mapsById.TryGetValue(targetMapId, out var targetMap))
+                {
+                    failures.Add($"{door.Id} targets map '{targetMapId}', which does not exist");
+                    continue;
+                }
+
+                var targetNodeId = string.IsNullOrWhiteSpace(door.TargetNodeId)
+                    ? targetMap.EntryNodeId
+                    : door.TargetNodeId;
+
+                var target = targetMap.Nodes.FirstOrDefault(node =>
+                    string.Equals(node.Id, targetNodeId, StringComparison.OrdinalIgnoreCase));
+
+                if (target is null)
+                {
+                    failures.Add($"{door.Id} targets node '{targetNodeId}' on '{targetMapId}', which does not exist");
+                    continue;
+                }
+
+                if (target.IsHidden)
+                    failures.Add($"{door.Id} lands on hidden node '{target.Id}'");
+            }
+
+            if (map.MapType != MapType.Zone) continue;
+
+            // A board entry may be hidden (the tutorial camp is): a character is placed there, never walks in. The
+            // doors that walk in are the nodes checked above, and those must be visible.
+            var entry = map.Nodes.FirstOrDefault(node =>
+                string.Equals(node.Id, map.EntryNodeId, StringComparison.OrdinalIgnoreCase));
+
+            if (entry is null)
+                failures.Add($"{map.Id} has no entry node");
+        }
+
+        failures.Should().BeEmpty(
+            "a door lands where a character must be able to stand: a hidden target without an unlock is a wall, " +
+            $"not a door ({string.Join(", ", failures)})");
+
+        // The specific regression: every crestfall door lands on the square, and the camp keeps its one-way road out.
+        maps.SelectMany(map => map.Nodes)
+            .Where(node => node.NodeType == MapNodeType.ZoneExit && node.RefId == "crestfall")
+            .Should().NotBeEmpty()
+            .And.OnlyContain(node => node.TargetNodeId == "zone:crestfall:location:crestfall-square");
+
+        maps.Single(map => map.Id == "zone:crestfall").Edges.Should().Contain(
+            edge => edge.FromNodeId == "zone:crestfall:location:first-light-camp"
+                && edge.ToNodeId == "zone:crestfall:location:crestfall-square",
+            "the tutorial character staged on the hidden camp still needs the road into town");
     }
 
     [Fact]
