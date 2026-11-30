@@ -139,15 +139,22 @@ const ENCOUNTER_LOCATION = 'rootbound-cellars';
 const HIDDEN_LOCATION = 'collapsed-vault';
 const LOBBY_LOCATION = 'halrow-threshold';
 
+/**
+ * The map nodes the walk crosses, as the derived graph draws them.
+ *
+ * A door is one node named `Road to <destination>`: the way down from the Droveway is `Road to The Halrow`, and the
+ * way home is `Road to Varenmark`. The zone has no separate arrival node — its entry *is* the arrival location,
+ * which for the Halrow is the threshold the spec already calls the lobby.
+ */
 const MAP_NODES = {
 	townSquare: 'The Crestfall Square',
 	zoneGate: 'Road to The Droveway',
 	droveRoad: 'The Drove Road',
 	waypost: 'The Weathered Waypost',
-	descent: 'Descent into the Halrow',
+	descent: 'Road to The Halrow',
 	threshold: 'The Halrow Threshold',
 	cellars: 'The Rootbound Cellars',
-	regionReturn: 'Return to Varenmark',
+	regionReturn: 'Road to Varenmark',
 	crestfall: 'Crestfall'
 };
 
@@ -742,9 +749,9 @@ test.describe('A1 — The Halrow pools', () => {
 			expect(await walkTo(page, MAP_NODES.descent)).toBe(true);
 
 			// The zone's own map replaced the Droveway's: the replacement is the assertion that the exit node
-			// really crossed a map. Arrival's visible neighbours are the Threshold and, once its quest unlock is
-			// met, the hidden vault — so the walk down goes through the Threshold, which is also where this spec
-			// checks the exclusion before anything has had a chance to spawn.
+			// really crossed a map. A zone's entry location *is* its arrival node, and this zone's is the
+			// Threshold — so the crossing lands on it directly, which is also where this spec checks the
+			// exclusion before anything has had a chance to spawn.
 			expect(await walkTo(page, MAP_NODES.threshold)).toBe(true);
 			await expect(page.locator('button[aria-current="location"]')).toContainText(
 				'The Halrow Threshold'
@@ -907,7 +914,8 @@ test.describe('A1 — The Halrow pools', () => {
 			}
 
 			// ── And back, the way the journey came: out to Varenmark, then into Crestfall ─────────────
-			await walkTo(page, 'Arrival');
+			// The road home hangs off the zone's entry location (the threshold), and travel plans the route
+			// across the board from wherever the character stands — so the door is one walk, not two.
 			expect(await walkTo(page, MAP_NODES.regionReturn)).toBe(true);
 			expect(await walkTo(page, MAP_NODES.crestfall)).toBe(true);
 			expect(await walkTo(page, MAP_NODES.townSquare)).toBe(true);

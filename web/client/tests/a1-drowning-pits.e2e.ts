@@ -162,20 +162,26 @@ const ENCOUNTER_LOCATION = 'flooded-workings';
 const HIDDEN_LOCATION = 'deepest-chamber';
 const LOBBY_LOCATION = 'pit-descent';
 
+/**
+ * The map nodes the walk crosses, as the derived graph draws them.
+ *
+ * A door is one node named `Road to <destination>`, so the way down from Grevenmire is `Road to The Drowning Pits`
+ * and the way home is `Road to Varenmark`. A zone has no separate arrival node any more: its entry *is* the arrival
+ * location, which for the Drowning Pits is the lobby, `The Pit Descent` — the same node the spec calls the lobby.
+ */
 const MAP_NODES = {
 	townSquare: 'The Crestfall Square',
 	woodGate: 'Road to The Ashlen Wood',
 	oldClearing: 'The Old Clearing',
-	zoneGate: 'Path to Grevenmire',
+	zoneGate: 'Road to Grevenmire',
 	mireCrossing: 'The Mire Crossing',
 	estate: 'The Sunken Estate',
-	descent: 'Descent into the Drowning Pits',
-	arrival: 'Arrival',
+	descent: 'Road to The Drowning Pits',
 	workings: 'The Flooded Workings',
 	pitDescent: 'The Pit Descent',
-	regionReturn: 'Return to Varenmark',
+	regionReturn: 'Road to Varenmark',
 	crestfall: 'Crestfall',
-	zoneExit: 'Track to Ashlen Wood',
+	zoneExit: 'Road to The Ashlen Wood',
 	homeGate: 'Road to Crestfall'
 };
 
@@ -485,7 +491,6 @@ async function waitForTarget(
 		const found = await findShownTarget(page, sql, health);
 		if (found) return found;
 
-		await walkTo(page, MAP_NODES.arrival);
 		await walkTo(page, MAP_NODES.pitDescent);
 		await walkTo(page, MAP_NODES.workings);
 		await page.waitForTimeout(1_500);
@@ -862,9 +867,9 @@ test.describe('A1 — The Drowning Pits pools', () => {
 			expect(await walkTo(page, MAP_NODES.descent)).toBe(true);
 
 			// The zone's own map replaced Grevenmire's: the replacement is the assertion that the exit node
-			// really crossed a map. Arrival's visible neighbours are the lobby (`pit-descent`) and, once its
-			// quest unlock is met, the hidden deep room — so the walk down goes through the lobby, which is
-			// also where this spec checks the exclusion before anything has had a chance to spawn.
+			// really crossed a map. A zone's entry location *is* its arrival node, and this zone's is the lobby
+			// (`pit-descent`) — so the crossing lands on it directly, which is also where this spec checks the
+			// exclusion before anything has had a chance to spawn.
 			expect(await walkTo(page, MAP_NODES.pitDescent)).toBe(true);
 			await expect(page.locator('button[aria-current="location"]')).toContainText(
 				'The Pit Descent'
@@ -1028,7 +1033,8 @@ test.describe('A1 — The Drowning Pits pools', () => {
 			expect(pools[LOBBY_LOCATION], 'the respawn point is still the poolless lobby').toEqual([]);
 
 			// ── And back, the way the journey came: out to Varenmark, then into Crestfall ─────────────
-			expect(await walkTo(page, MAP_NODES.arrival)).toBe(true);
+			// The zone's road home hangs off its entry location, which is the lobby the character is standing
+			// in after the death — so the walk out starts here, through the door the graph names.
 			expect(await walkTo(page, MAP_NODES.regionReturn)).toBe(true);
 			expect(await walkTo(page, MAP_NODES.crestfall)).toBe(true);
 			expect(await walkTo(page, MAP_NODES.townSquare)).toBe(true);

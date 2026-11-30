@@ -173,9 +173,12 @@ test.describe('combat and death', () => {
 		 * The Local panel only learns a roster on arrival, so a row that died under this journey stays painted until
 		 * the client re-enters. The respawn sweeper revives it on its own clock (2s in the isolated stack), so the
 		 * wait is what gives a cleared road its roster back.
+		 *
+		 * The step-out node is the waypost: the derived map graph has no separate arrival node, and a zone's entry
+		 * *is* its arrival location — for the Droveway, the visible SafeRespawn point the journey starts on.
 		 */
 		async function reenterTheRoad() {
-			await walkTo(page, 'Arrival');
+			await walkTo(page, 'The Weathered Waypost');
 			await walkTo(page, 'The Drove Road');
 			await page.waitForTimeout(1_500);
 		}
