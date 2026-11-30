@@ -1,7 +1,13 @@
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using RealmEngine.Data.Persistence;
+using RealmEngine.Data.Repositories;
+using RealmEngine.Data.Seeders;
 using RealmEngine.Shared.Abstractions;
 using RealmEngine.Shared.Models;
 using Veldrath.Server.Data.Repositories;
+using Veldrath.Server.Features.Characters;
 using Veldrath.Server.Features.Quest;
 using Character = Veldrath.Server.Data.Entities.Character;
 
@@ -81,6 +87,43 @@ public class QuestMutationHubCommandHandlerTests
         return repo;
     }
 
+    /// <summary>
+    /// A real <see cref="ContentDbContext"/> over SQLite seeded with the shipped quest catalog.
+    /// </summary>
+    /// <remarks>
+    /// The accept handler copies objectives and rewards straight out of the catalog, so a fixture that stubbed the
+    /// shared model would prove nothing about the shipped rows: this seeds <see cref="QuestsSeeder"/> and then reads
+    /// through <see cref="EfCoreQuestRepository"/>, owned JSON columns included.
+    /// </remarks>
+    private sealed class SeededQuestCatalog : IDisposable
+    {
+        private readonly SqliteConnection _connection = new("Data Source=:memory:");
+
+        private SeededQuestCatalog() => _connection.Open();
+
+        public ContentDbContext Db { get; private set; } = null!;
+
+        public IQuestRepository Repository =>
+            new EfCoreQuestRepository(Db, NullLogger<EfCoreQuestRepository>.Instance);
+
+        public static async Task<SeededQuestCatalog> CreateAsync()
+        {
+            var catalog = new SeededQuestCatalog();
+            catalog.Db = new ContentDbContext(new DbContextOptionsBuilder<ContentDbContext>()
+                .UseSqlite(catalog._connection)
+                .Options);
+            await catalog.Db.Database.EnsureCreatedAsync();
+            await QuestsSeeder.SeedAsync(catalog.Db);
+            return catalog;
+        }
+
+        public void Dispose()
+        {
+            Db.Dispose();
+            _connection.Dispose();
+        }
+    }
+
     private static AcceptQuestHubCommandHandler AcceptHandler(
         ICharacterRepository chars, IQuestRepository quests) =>
         new(chars, quests, NullLogger<AcceptQuestHubCommandHandler>.Instance);
@@ -88,8 +131,9 @@ public class QuestMutationHubCommandHandlerTests
     private static AbandonQuestHubCommandHandler AbandonHandler(ICharacterRepository chars) =>
         new(chars, NullLogger<AbandonQuestHubCommandHandler>.Instance);
 
-    private static TurnInQuestHubCommandHandler TurnInHandler(ICharacterRepository chars) =>
-        new(chars, NullLogger<TurnInQuestHubCommandHandler>.Instance);
+    private static TurnInQuestHubCommandHandler TurnInHandler(
+        ICharacterRepository chars, IQuestRepository quests) =>
+        new(chars, quests, NullLogger<TurnInQuestHubCommandHandler>.Instance);
 
     private static AdvanceQuestObjectivesHubCommandHandler AdvanceHandler(ICharacterRepository chars) =>
         new(chars, NullLogger<AdvanceQuestObjectivesHubCommandHandler>.Instance);
@@ -257,6 +301,76 @@ public class QuestMutationHubCommandHandlerTests
         QuestJournal.Parse(character.QuestBlob).Should().HaveCount(2);
     }
 
+    [Fact]
+    public async Task Accept_FirstStepsFromTheShippedCatalog_CopiesItsObjectiveAndReward()
+    {
+        // The bug this pins: EfCoreQuestRepository used to map only the summary, so accepting the tutorial produced
+        // a journal entry with no objectives and no rewards — complete on arrival, worth nothing.
+        using var catalog = await SeededQuestCatalog.CreateAsync();
+        var character = MakeCharacter();
+        var (repo, _) = CharacterRepo(character);
+
+        var result = await AcceptHandler(repo.Object, catalog.Repository)
+            .Handle(new AcceptQuestHubCommand(character.Id, "first-steps"), CancellationToken.None);
+
+        result.Success.Should().BeTrue();
+        var persisted = QuestJournal.Parse(character.QuestBlob).Should().ContainSingle().Subject;
+        persisted.Slug.Should().Be("first-steps");
+        persisted.Title.Should().Be("First Steps");
+        persisted.Description.Should().NotBeNullOrWhiteSpace("the journal shows the quest step's text");
+        persisted.GoldReward.Should().Be(10);
+        persisted.XpReward.Should().Be(50);
+        persisted.Objectives.Should().ContainKey("talk:wayfarer-elder");
+        persisted.Objectives["talk:wayfarer-elder"].Should().Be(1);
+        persisted.Progress.Should().BeEmpty("accepting starts every objective at zero");
+        persisted.IsComplete.Should().BeFalse("nobody has spoken to the wayfarer elder yet");
+
+        var dto = result.Quests.Should().ContainSingle().Subject;
+        dto.CanTurnIn.Should().BeFalse();
+        dto.Objectives.Should().ContainSingle().Which.Should().BeEquivalentTo(
+            new QuestObjectiveDto("talk:wayfarer-elder", 0, 1, false));
+        repo.Verify(r => r.UpdateAsync(character, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Accept_FirstSteps_RefusesTurnInUntilTheTalkStepIsAdvancedThenGrantsTheSeededRewards()
+    {
+        using var catalog = await SeededQuestCatalog.CreateAsync();
+        var character = MakeCharacter();
+        var (repo, _) = CharacterRepo(character);
+
+        var accepted = await AcceptHandler(repo.Object, catalog.Repository)
+            .Handle(new AcceptQuestHubCommand(character.Id, "first-steps"), CancellationToken.None);
+        accepted.Success.Should().BeTrue();
+
+        var refused = await TurnInHandler(repo.Object, QuestRepo().Object)
+            .Handle(new TurnInQuestHubCommand(character.Id, "first-steps"), CancellationToken.None);
+
+        refused.Success.Should().BeFalse("the one objective is still open");
+        refused.ErrorMessage.Should().Be("Not every objective is complete yet.");
+        refused.GoldReward.Should().Be(0);
+        refused.XpReward.Should().Be(0);
+
+        var advanced = await AdvanceHandler(repo.Object)
+            .Handle(
+                new AdvanceQuestObjectivesHubCommand(
+                    character.Id, QuestObjectiveKinds.Talk, "wayfarer-elder"),
+                CancellationToken.None);
+
+        advanced.Success.Should().BeTrue();
+        advanced.QuestsChanged.Should().Be(1);
+        advanced.Quests.Single().CanTurnIn.Should().BeTrue();
+
+        var turnedIn = await TurnInHandler(repo.Object, QuestRepo().Object)
+            .Handle(new TurnInQuestHubCommand(character.Id, "first-steps"), CancellationToken.None);
+
+        turnedIn.Success.Should().BeTrue();
+        turnedIn.Slug.Should().Be("first-steps");
+        turnedIn.GoldReward.Should().Be(10, "the reward comes from the seeded catalog row");
+        turnedIn.XpReward.Should().Be(50);
+        QuestJournal.Parse(character.QuestBlob).Single().Status.Should().Be(Completed);
+    }
+
     // ── AbandonQuestHubCommandHandler ─────────────────────────────────────────
 
     [Fact]
@@ -334,7 +448,7 @@ public class QuestMutationHubCommandHandlerTests
     {
         var id = Guid.NewGuid();
 
-        var result = await TurnInHandler(MissingCharacterRepo().Object)
+        var result = await TurnInHandler(MissingCharacterRepo().Object, QuestRepo().Object)
             .Handle(new TurnInQuestHubCommand(id, "wolves"), CancellationToken.None);
 
         result.Success.Should().BeFalse();
@@ -347,7 +461,7 @@ public class QuestMutationHubCommandHandlerTests
         var character = MakeCharacter();
         var (repo, _) = CharacterRepo(character);
 
-        var result = await TurnInHandler(repo.Object)
+        var result = await TurnInHandler(repo.Object, QuestRepo().Object)
             .Handle(new TurnInQuestHubCommand(character.Id, "wolves"), CancellationToken.None);
 
         result.Success.Should().BeFalse();
@@ -360,7 +474,7 @@ public class QuestMutationHubCommandHandlerTests
         var character = MakeCharacter(Journal(Entry("wolves", Completed)));
         var (repo, _) = CharacterRepo(character);
 
-        var result = await TurnInHandler(repo.Object)
+        var result = await TurnInHandler(repo.Object, QuestRepo().Object)
             .Handle(new TurnInQuestHubCommand(character.Id, "wolves"), CancellationToken.None);
 
         result.Success.Should().BeFalse();
@@ -377,7 +491,7 @@ public class QuestMutationHubCommandHandlerTests
             progress: new() { ["kill:Barrow Wolf"] = 1 })));
         var (repo, _) = CharacterRepo(character);
 
-        var result = await TurnInHandler(repo.Object)
+        var result = await TurnInHandler(repo.Object, QuestRepo().Object)
             .Handle(new TurnInQuestHubCommand(character.Id, "wolves"), CancellationToken.None);
 
         result.Success.Should().BeFalse();
@@ -396,7 +510,7 @@ public class QuestMutationHubCommandHandlerTests
             progress: new() { ["kill:Barrow Wolf"] = 3 })));
         var (repo, _) = CharacterRepo(character);
 
-        var result = await TurnInHandler(repo.Object)
+        var result = await TurnInHandler(repo.Object, QuestRepo().Object)
             .Handle(new TurnInQuestHubCommand(character.Id, "wolves"), CancellationToken.None);
 
         result.Success.Should().BeTrue();
@@ -419,7 +533,7 @@ public class QuestMutationHubCommandHandlerTests
         var character = MakeCharacter(Journal(Entry("errand", gold: 3, xp: 4)));
         var (repo, _) = CharacterRepo(character);
 
-        var result = await TurnInHandler(repo.Object)
+        var result = await TurnInHandler(repo.Object, QuestRepo().Object)
             .Handle(new TurnInQuestHubCommand(character.Id, "errand"), CancellationToken.None);
 
         result.Success.Should().BeTrue();
@@ -436,13 +550,110 @@ public class QuestMutationHubCommandHandlerTests
             progress: new() { ["kill:Barrow Wolf"] = 9 })));
         var (repo, _) = CharacterRepo(character);
 
-        var result = await TurnInHandler(repo.Object)
+        var result = await TurnInHandler(repo.Object, QuestRepo().Object)
             .Handle(new TurnInQuestHubCommand(character.Id, "wolves"), CancellationToken.None);
 
         var objective = result.Quests.Single().Objectives.Single();
         objective.Current.Should().Be(2, "the projected current count never exceeds the requirement");
         objective.Required.Should().Be(2);
         objective.Complete.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task TurnIn_GatherMushroomsFromTheShippedCatalog_PaysTheThreeSeededPotions()
+    {
+        // The bug this pins: turn-in marked the quest completed and returned the journal's gold/xp, but nothing read
+        // the catalog's `rewards.items` rows, so `gather-mushrooms` promised three potions and paid none.
+        using var catalog = await SeededQuestCatalog.CreateAsync();
+        var character = MakeCharacter();
+        var (repo, _) = CharacterRepo(character);
+
+        var accepted = await AcceptHandler(repo.Object, catalog.Repository)
+            .Handle(new AcceptQuestHubCommand(character.Id, "gather-mushrooms"), CancellationToken.None);
+        accepted.Success.Should().BeTrue();
+        accepted.Quests.Single().CanTurnIn.Should().BeFalse("ten mushrooms are still to be collected");
+
+        var advanced = await AdvanceHandler(repo.Object)
+            .Handle(
+                new AdvanceQuestObjectivesHubCommand(
+                    character.Id, QuestObjectiveKinds.Collect, "glowcap-mushroom", 10),
+                CancellationToken.None);
+        advanced.QuestsChanged.Should().Be(1);
+        advanced.Quests.Single().CanTurnIn.Should().BeTrue();
+
+        var writesBefore = repo.Invocations.Count(i => i.Method.Name == nameof(ICharacterRepository.UpdateAsync));
+        var turnedIn = await TurnInHandler(repo.Object, catalog.Repository)
+            .Handle(new TurnInQuestHubCommand(character.Id, "gather-mushrooms"), CancellationToken.None);
+
+        turnedIn.Success.Should().BeTrue();
+        turnedIn.Slug.Should().Be("gather-mushrooms");
+        turnedIn.GoldReward.Should().Be(15, "gold is paid from the stats the journal copied");
+        turnedIn.XpReward.Should().Be(75, "the gold/xp reward rows must not pay a second time");
+        turnedIn.Rewards.Should().ContainSingle()
+            .Which.Should().BeEquivalentTo(new QuestItemRewardDto("health-potion", 3));
+
+        CharacterBag.Count(CharacterBag.Read(character.InventoryBlob), "health-potion").Should().Be(3,
+            "the seeded item reward is written into the bag the client reads");
+        QuestJournal.Parse(character.QuestBlob).Single().Status.Should().Be(Completed);
+        repo.Invocations.Count(i => i.Method.Name == nameof(ICharacterRepository.UpdateAsync))
+            .Should().Be(writesBefore + 1, "the journal and the bag are persisted in one write");
+    }
+
+    [Fact]
+    public async Task TurnIn_SecondAttempt_DoesNotGrantTheItemsAgain()
+    {
+        var quest = new Quest
+        {
+            Slug = "errand",
+            RewardItems = [new QuestItemReward("health-potion", 2)],
+        };
+        var character = MakeCharacter(Journal(Entry("errand")));
+        var (repo, _) = CharacterRepo(character);
+
+        var first = await TurnInHandler(repo.Object, QuestRepo(quest).Object)
+            .Handle(new TurnInQuestHubCommand(character.Id, "errand"), CancellationToken.None);
+        first.Success.Should().BeTrue();
+
+        var second = await TurnInHandler(repo.Object, QuestRepo(quest).Object)
+            .Handle(new TurnInQuestHubCommand(character.Id, "errand"), CancellationToken.None);
+
+        second.Success.Should().BeFalse("a turned-in quest is history");
+        second.Rewards.Should().BeEmpty();
+        CharacterBag.Count(CharacterBag.Read(character.InventoryBlob), "health-potion").Should().Be(2,
+            "the refused second turn-in grants nothing");
+    }
+
+    [Fact]
+    public async Task TurnIn_QuestGoneFromTheCatalog_CompletesWithoutItemRewards()
+    {
+        var character = MakeCharacter(Journal(Entry("wolves", gold: 5, xp: 10)));
+        var (repo, _) = CharacterRepo(character);
+
+        var result = await TurnInHandler(repo.Object, QuestRepo().Object)
+            .Handle(new TurnInQuestHubCommand(character.Id, "wolves"), CancellationToken.None);
+
+        result.Success.Should().BeTrue("the journal already carries the paid gold and experience");
+        result.GoldReward.Should().Be(5);
+        result.Rewards.Should().BeEmpty();
+        CharacterBag.Read(character.InventoryBlob).Should().BeEmpty("there was no catalog row to pay from");
+        QuestJournal.Parse(character.QuestBlob).Single().Status.Should().Be(Completed);
+    }
+
+    [Fact]
+    public async Task TurnIn_CatalogThrows_StillCompletesAndPaysNoItems()
+    {
+        var character = MakeCharacter(Journal(Entry("wolves")));
+        var (repo, _) = CharacterRepo(character);
+        var quests = new Mock<IQuestRepository>();
+        quests.Setup(r => r.GetBySlugAsync(It.IsAny<string>()))
+            .ThrowsAsync(new InvalidOperationException("catalog is down"));
+
+        var result = await TurnInHandler(repo.Object, quests.Object)
+            .Handle(new TurnInQuestHubCommand(character.Id, "wolves"), CancellationToken.None);
+
+        result.Success.Should().BeTrue("a catalog outage must not strand a completed quest in the journal");
+        result.Rewards.Should().BeEmpty();
+        QuestJournal.Parse(character.QuestBlob).Single().Status.Should().Be(Completed);
     }
 
     // ── AdvanceQuestObjectivesHubCommandHandler ───────────────────────────────

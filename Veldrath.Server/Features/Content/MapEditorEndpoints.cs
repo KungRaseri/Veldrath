@@ -85,9 +85,12 @@ public static class MapEditorEndpoints
         string mapId,
         [FromBody] MapGraphValidationRequest request,
         [FromServices] MapEditorService editor,
+        ClaimsPrincipal user,
         CancellationToken cancellationToken)
     {
-        var result = await editor.ValidateAsync(mapId, request.Map, cancellationToken);
+        // The preview is scoped to the caller's world, so the answer for another author's private draft is the
+        // answer for a map that does not exist. It stays open to any signed-in account and writes nothing.
+        var result = await editor.ValidateAsync(mapId, request.Map, Caller(user), cancellationToken);
         return Results.Ok(result);
     }
 

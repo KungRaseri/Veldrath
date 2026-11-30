@@ -40,14 +40,6 @@ public sealed record MapGraphValidationResult(IReadOnlyList<MapGraphValidationIs
 /// </summary>
 public static class MapGraphValidator
 {
-    /// <summary>Unlock types that gate a node on content the player must have earned.</summary>
-    private static readonly HashSet<string> KeyBasedUnlockTypes = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "quest",
-        "item",
-        "achievement",
-    };
-
     /// <summary>Validates a single map graph.</summary>
     /// <param name="map">The graph to validate.</param>
     /// <param name="knownRegionSlugs">Optional set of valid region slugs for cross-context checks.</param>
@@ -146,20 +138,9 @@ public static class MapGraphValidator
                     node.Id);
             }
 
-            if (node.NodeType == MapNodeType.EntryPoint && !node.IsEntryPoint)
-            {
-                AddError(
-                    issues,
-                    "entry_flag_missing",
-                    $"Entry node '{node.Id}' is not marked IsEntryPoint.",
-                    map.Id,
-                    node.Id);
-            }
-
             // A skill-check unlock is a roll against the player's own skill and carries its gate in
             // DiscoverThreshold; only the content-gated types need a key that names a quest/item/achievement.
-            if (!string.IsNullOrWhiteSpace(node.UnlockType) &&
-                KeyBasedUnlockTypes.Contains(node.UnlockType) &&
+            if (UnlockKeyCatalogue.IsContentGated(node.UnlockType) &&
                 string.IsNullOrWhiteSpace(node.UnlockKey))
             {
                 AddError(
@@ -202,6 +183,11 @@ public static class MapGraphValidator
     /// Optional set of maps that are in the game. Only those are checked for a way in: a draft nobody links to
     /// yet is the normal state of a map being written.
     /// </param>
+    /// <param name="knownUnlockKeys">
+    /// Optional unlock type to slugs map naming the content that exists (quests, items, achievements). Types
+    /// left out are not checked, so a caller can verify the families it knows about without implying that a
+    /// family it never loaded is empty.
+    /// </param>
     /// <returns>A validation result containing errors and warnings for the whole world.</returns>
     public static MapGraphValidationResult ValidateWorld(
         IReadOnlyList<MapGraph> maps,
@@ -210,7 +196,8 @@ public static class MapGraphValidator
         IReadOnlySet<string>? knownLocationSlugs = null,
         IReadOnlySet<string>? dungeonZoneSlugs = null,
         IReadOnlyDictionary<string, string>? locationZones = null,
-        IReadOnlySet<string>? liveMapIds = null)
+        IReadOnlySet<string>? liveMapIds = null,
+        IReadOnlyDictionary<string, IReadOnlySet<string>>? knownUnlockKeys = null)
     {
         var issues = new List<MapGraphValidationIssue>();
         var knownMapIds = maps.Select(m => m.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -238,6 +225,8 @@ public static class MapGraphValidator
                     ? issue with { Severity = MapGraphValidationSeverity.Error }
                     : issue);
             }
+
+            ValidateUnlockKeys(map, knownUnlockKeys, issues);
 
             // A zone map is the picture of its zone: a location node must reference a location of *this* zone,
             // and every location of the zone should be on the map. The first is an error because the node
@@ -384,6 +373,17 @@ public static class MapGraphValidator
         return new MapGraphValidationResult(issues);
     }
 
+    /// <summary>
+    /// Validates that the map names a node it has, and that the node carries the entry role.
+    /// </summary>
+    /// <remarks>
+    /// The entry is a role a node of any kind plays, not a kind of its own: a zone board's arrival is the
+    /// location a character lands on, and a region board keeps a structural <c>EntryPoint</c> hub. So the only
+    /// thing that can be wrong about the named node is the flag — its kind and reference stay its own business,
+    /// which is what lets a retained placeholder keep its kind after the entry moves. A node of the
+    /// <c>EntryPoint</c> kind that is no longer the entry is likewise just a hub, so it is not required to keep
+    /// the flag; nothing may infer the role from the kind, in either direction.
+    /// </remarks>
     private static void ValidateEntryNode(
         MapGraph map,
         IReadOnlyDictionary<string, MapNodeEntry> nodes,
@@ -412,16 +412,6 @@ public static class MapGraphValidator
                 issues,
                 "entry_flag_mismatch",
                 $"Entry node '{entryNode.Id}' is not marked IsEntryPoint.",
-                map.Id,
-                entryNode.Id);
-        }
-
-        if (entryNode.NodeType != MapNodeType.EntryPoint)
-        {
-            AddWarning(
-                issues,
-                "entry_type_mismatch",
-                $"Entry node '{entryNode.Id}' has node type '{entryNode.NodeType}' instead of EntryPoint.",
                 map.Id,
                 entryNode.Id);
         }
@@ -606,6 +596,49 @@ public static class MapGraphValidator
     /// <returns><see langword="true"/> when the node is a region board's zone marker.</returns>
     private static bool IsRegionBoardMarker(MapGraph map, MapNodeEntry node) =>
         map.MapType == MapType.Region && node.NodeType == MapNodeType.Zone;
+
+    /// <summary>
+    /// Reports a content-gated node whose key does not name content of the type it is gated on.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The resolution rule lives in <see cref="UnlockKeyCatalogue"/> so the zone-location gate rule applies exactly
+    /// the same one: the key is resolved against its own unlock type, a type the caller did not supply is not
+    /// checked, and a skill-check gate is left alone.
+    /// </para>
+    /// <para>
+    /// Reported as a warning, not an error: a gate may be authored before the content that satisfies it, and the
+    /// Foundry write path validates drafts. What makes an unresolvable key a build failure is the ratchet over
+    /// shipped content, which compares the unresolved set against the list of gates known to be unauthored.
+    /// </para>
+    /// </remarks>
+    private static void ValidateUnlockKeys(
+        MapGraph map,
+        IReadOnlyDictionary<string, IReadOnlySet<string>>? knownUnlockKeys,
+        ICollection<MapGraphValidationIssue> issues)
+    {
+        if (knownUnlockKeys is null)
+        {
+            return;
+        }
+
+        var catalogue = UnlockKeyCatalogue.From(knownUnlockKeys);
+
+        foreach (var node in map.Nodes)
+        {
+            if (!catalogue.IsUnknown(node.UnlockType, node.UnlockKey))
+            {
+                continue;
+            }
+
+            AddWarning(
+                issues,
+                UnlockKeyCatalogue.UnknownKeyCode,
+                $"Node '{node.Id}' is gated by '{node.UnlockType}' key '{node.UnlockKey}', but no {node.UnlockType} with that slug exists.",
+                map.Id,
+                node.Id);
+        }
+    }
 
     private static void AddError(
         ICollection<MapGraphValidationIssue> issues,

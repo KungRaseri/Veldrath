@@ -13,14 +13,8 @@ import {
 	type PoolEntry
 } from './support/a1-journey';
 import { walkTo } from './support/map';
-import {
-	apiBase,
-	gameToken,
-	makeAccount,
-	register,
-	stackEnabled,
-	stackSkipReason
-} from './support/stack';
+import { withDevSetupToken } from './support/dev';
+import { apiBase, makeAccount, register, stackEnabled, stackSkipReason } from './support/stack';
 
 /**
  * A1 — The Drowning Pits play, from a content pack to a character's bag.
@@ -78,11 +72,12 @@ import {
  *  2. its level is raised through the server-side `GainExperienceHubCommand` a quest turn-in pays through, reached
  *     through the development-only experience endpoint (`POST /api/dev/experience`) — the game hub deliberately has
  *     no gain-experience method, because a client-callable one is a progression bypass — to the top of the zone's
- *     own authored band (`4–6`).
+ *     own authored band (`4–6`). The endpoint requires `admin.debug`, so the award is issued with a separate setup
+ *     account's token ({@link withDevSetupToken}); the character, and the session it walks with, stay ordinary.
  *
  * Nothing writes the database directly and no response is mocked: every fight and every reward after the preparation
- * is the production path. The endpoint is the same command the quest path dispatches and is unreachable outside
- * Development/Test, which is the environment this isolated stack runs.
+ * is the production path. The endpoint is the same command the quest path dispatches, it refuses any account without
+ * the grant, and it is unreachable outside Development/Test — the environment this isolated stack runs.
  *
  * ## The death is forced, and why
  *
@@ -167,20 +162,26 @@ const ENCOUNTER_LOCATION = 'flooded-workings';
 const HIDDEN_LOCATION = 'deepest-chamber';
 const LOBBY_LOCATION = 'pit-descent';
 
+/**
+ * The map nodes the walk crosses, as the derived graph draws them.
+ *
+ * A door is one node named `Road to <destination>`, so the way down from Grevenmire is `Road to The Drowning Pits`
+ * and the way home is `Road to Varenmark`. A zone has no separate arrival node any more: its entry *is* the arrival
+ * location, which for the Drowning Pits is the lobby, `The Pit Descent` — the same node the spec calls the lobby.
+ */
 const MAP_NODES = {
 	townSquare: 'The Crestfall Square',
 	woodGate: 'Road to The Ashlen Wood',
 	oldClearing: 'The Old Clearing',
-	zoneGate: 'Path to Grevenmire',
+	zoneGate: 'Road to Grevenmire',
 	mireCrossing: 'The Mire Crossing',
 	estate: 'The Sunken Estate',
-	descent: 'Descent into the Drowning Pits',
-	arrival: 'Arrival',
+	descent: 'Road to The Drowning Pits',
 	workings: 'The Flooded Workings',
 	pitDescent: 'The Pit Descent',
-	regionReturn: 'Return to Varenmark',
+	regionReturn: 'Road to Varenmark',
 	crestfall: 'Crestfall',
-	zoneExit: 'Track to Ashlen Wood',
+	zoneExit: 'Road to The Ashlen Wood',
 	homeGate: 'Road to Crestfall'
 };
 
@@ -352,16 +353,16 @@ async function readPooledArchetype(sql: Sql, slug: string): Promise<PooledArchet
  *
  * @param request Playwright's API request context.
  * @param characterId Character to prepare.
- * @param token The session's short-lived game token, minted by the web app.
+ * @param devToken The setup account's game token — it holds `admin.debug`, which this endpoint requires.
  * @returns Nothing; the caller re-reads the level from the database.
  */
 async function prepareJourneyCharacter(
 	request: APIRequestContext,
 	characterId: string,
-	token: string
+	devToken: string
 ): Promise<void> {
 	const response = await request.post(`${apiBase}/api/dev/experience`, {
-		headers: { authorization: `Bearer ${token}` },
+		headers: { authorization: `Bearer ${devToken}` },
 		data: { characterId, amount: PREPARED_EXPERIENCE, source: 'A1 journey preparation' }
 	});
 
@@ -490,7 +491,6 @@ async function waitForTarget(
 		const found = await findShownTarget(page, sql, health);
 		if (found) return found;
 
-		await walkTo(page, MAP_NODES.arrival);
 		await walkTo(page, MAP_NODES.pitDescent);
 		await walkTo(page, MAP_NODES.workings);
 		await page.waitForTimeout(1_500);
@@ -732,6 +732,7 @@ test.describe('A1 — The Drowning Pits pools', () => {
 	test.setTimeout(600_000);
 
 	test('Crestfall Square → drowning-pits → the Flooded Workings → a pool kill pays the imported reward → the Pit Descent', async ({
+		browser,
 		page,
 		request
 	}) => {
@@ -751,8 +752,11 @@ test.describe('A1 — The Drowning Pits pools', () => {
 		);
 
 		// Raise the level through the server-side award a quest turn-in pays through, then reload the play route so
-		// the shell reads the prepared row from the server.
-		await prepareJourneyCharacter(request, characterId, await gameToken(page));
+		// the shell reads the prepared row from the server. The award requires admin.debug, so it goes through the
+		// spec's own setup identity; the journey keeps its ordinary player account.
+		await withDevSetupToken(browser, (token) =>
+			prepareJourneyCharacter(request, characterId, token)
+		);
 		await page.goto(`/play/${characterId}`);
 		await expect(page.locator('.map-node-cell button').first()).toBeVisible({ timeout: 30_000 });
 
@@ -863,9 +867,9 @@ test.describe('A1 — The Drowning Pits pools', () => {
 			expect(await walkTo(page, MAP_NODES.descent)).toBe(true);
 
 			// The zone's own map replaced Grevenmire's: the replacement is the assertion that the exit node
-			// really crossed a map. Arrival's visible neighbours are the lobby (`pit-descent`) and, once its
-			// quest unlock is met, the hidden deep room — so the walk down goes through the lobby, which is
-			// also where this spec checks the exclusion before anything has had a chance to spawn.
+			// really crossed a map. A zone's entry location *is* its arrival node, and this zone's is the lobby
+			// (`pit-descent`) — so the crossing lands on it directly, which is also where this spec checks the
+			// exclusion before anything has had a chance to spawn.
 			expect(await walkTo(page, MAP_NODES.pitDescent)).toBe(true);
 			await expect(page.locator('button[aria-current="location"]')).toContainText(
 				'The Pit Descent'
@@ -1029,7 +1033,8 @@ test.describe('A1 — The Drowning Pits pools', () => {
 			expect(pools[LOBBY_LOCATION], 'the respawn point is still the poolless lobby').toEqual([]);
 
 			// ── And back, the way the journey came: out to Varenmark, then into Crestfall ─────────────
-			expect(await walkTo(page, MAP_NODES.arrival)).toBe(true);
+			// The zone's road home hangs off its entry location, which is the lobby the character is standing
+			// in after the death — so the walk out starts here, through the door the graph names.
 			expect(await walkTo(page, MAP_NODES.regionReturn)).toBe(true);
 			expect(await walkTo(page, MAP_NODES.crestfall)).toBe(true);
 			expect(await walkTo(page, MAP_NODES.townSquare)).toBe(true);

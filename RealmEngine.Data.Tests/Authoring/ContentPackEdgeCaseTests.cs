@@ -286,7 +286,9 @@ public sealed class ContentPackEdgeCaseTests
     public async Task Validate_resolves_references_against_the_seeded_catalogue_without_a_database()
     {
         // The quest points at a seeded item. No --database: the tool seeds the tracked seeders in-process, which is
-        // what lets the CI guard prove a pack resolves without a Postgres to talk to.
+        // what lets the CI guard prove a pack resolves without a Postgres to talk to. The gold row agrees with
+        // `stats.goldReward` because the turn-in pays the stats figure; a row naming another amount would promise
+        // gold the game never pays.
         using var pack = new PackDirectory(("quests/fenwick.yaml", """
             entities:
               - slug: pack-gather-potions
@@ -298,6 +300,8 @@ public sealed class ContentPackEdgeCaseTests
                     - type: collect
                       target: health-potion
                       quantity: 2
+                stats:
+                  goldReward: 25
                 rewards:
                   items:
                     - type: gold

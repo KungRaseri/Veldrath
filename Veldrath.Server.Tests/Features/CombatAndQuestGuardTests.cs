@@ -157,6 +157,7 @@ public class CombatAndQuestGuardTests : IDisposable
     private static PrepareTutorialHubCommandHandler TutorialHandler(ApplicationDbContext db) =>
         new(new CharacterRepository(db),
             Mock.Of<IZoneLocationRepository>(),
+            Mock.Of<IMapGraphRepository>(),
             Mock.Of<MediatR.ISender>(),
             Options.Create(new TutorialOptions { TutorialQuestSlug = "first-steps" }),
             NullLogger<PrepareTutorialHubCommandHandler>.Instance);
@@ -192,6 +193,7 @@ public class CombatAndQuestGuardTests : IDisposable
         var handler = new PrepareTutorialHubCommandHandler(
             repo.Object,
             Mock.Of<IZoneLocationRepository>(),
+            Mock.Of<IMapGraphRepository>(),
             Mock.Of<MediatR.ISender>(),
             Options.Create(new TutorialOptions { TutorialQuestSlug = "first-steps" }),
             NullLogger<PrepareTutorialHubCommandHandler>.Instance);

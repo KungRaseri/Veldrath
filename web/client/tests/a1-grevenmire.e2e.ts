@@ -13,14 +13,8 @@ import {
 	type PoolEntry
 } from './support/a1-journey';
 import { walkTo } from './support/map';
-import {
-	apiBase,
-	gameToken,
-	makeAccount,
-	register,
-	stackEnabled,
-	stackSkipReason
-} from './support/stack';
+import { apiBase, makeAccount, register, stackEnabled, stackSkipReason } from './support/stack';
+import { withDevSetupToken } from './support/dev';
 
 /**
  * A1 — Grevenmire plays, from a content pack to a character's bag.
@@ -69,11 +63,12 @@ import {
  *     through the development-only experience endpoint (`POST /api/dev/experience`) — the game hub deliberately has
  *     no gain-experience method, because a client-callable one is a progression bypass — to the top of Grevenmire's
  *     own authored band (`3–6`). The level is then what the server says it is, and the sheet the journey walks with
- *     reads it.
+ *     reads it. The endpoint requires `admin.debug`, so the award is issued with a separate setup account's token
+ *     ({@link withDevSetupToken}); the character, and the session it walks with, stay ordinary.
  *
  * Nothing writes the database directly and no response is mocked: every fight and every reward after the preparation
- * is the production path. The endpoint is the same command the quest path dispatches and is unreachable outside
- * Development/Test, which is the environment this isolated stack runs.
+ * is the production path. The endpoint is the same command the quest path dispatches, it refuses any account without
+ * the grant, and it is unreachable outside Development/Test — the environment this isolated stack runs.
  *
  * ## The death is forced, and why
  *
@@ -165,14 +160,21 @@ const ENCOUNTER_LOCATION = 'mire-crossing';
 const HIDDEN_LOCATION = 'bone-hollow';
 const SAFE_LOCATION = 'sunken-estate';
 
+/**
+ * The map nodes the walk crosses, as the derived graph draws them.
+ *
+ * Every door a connection row declares is one node named `Road to <destination>` — the derivation names it from the
+ * zone or region it leads to, not from the hand-authored content the map used to carry. So the Ashlen Wood's road
+ * into Grevenmire is `Road to Grevenmire`, and the road back is `Road to The Ashlen Wood`.
+ */
 const MAP_NODES = {
 	townSquare: 'The Crestfall Square',
 	woodGate: 'Road to The Ashlen Wood',
 	oldClearing: 'The Old Clearing',
-	zoneGate: 'Path to Grevenmire',
+	zoneGate: 'Road to Grevenmire',
 	encounter: 'The Mire Crossing',
 	safe: 'The Sunken Estate',
-	zoneExit: 'Track to Ashlen Wood',
+	zoneExit: 'Road to The Ashlen Wood',
 	homeGate: 'Road to Crestfall'
 };
 
@@ -336,16 +338,16 @@ async function readPooledArchetype(sql: Sql, slug: string): Promise<PooledArchet
  *
  * @param request Playwright's API request context.
  * @param characterId Character to prepare.
- * @param token The session's short-lived game token, minted by the web app.
+ * @param devToken The setup account's game token — it holds `admin.debug`, which this endpoint requires.
  * @returns Nothing; the caller re-reads the level from the database.
  */
 async function prepareJourneyCharacter(
 	request: APIRequestContext,
 	characterId: string,
-	token: string
+	devToken: string
 ): Promise<void> {
 	const response = await request.post(`${apiBase}/api/dev/experience`, {
-		headers: { authorization: `Bearer ${token}` },
+		headers: { authorization: `Bearer ${devToken}` },
 		data: { characterId, amount: PREPARED_EXPERIENCE, source: 'A1 journey preparation' }
 	});
 
@@ -747,6 +749,7 @@ test.describe('A1 — Grevenmire pools', () => {
 	test.setTimeout(600_000);
 
 	test('Crestfall Square → grevenmire → the Mire Crossing → a pool kill pays the imported reward → the Sunken Estate', async ({
+		browser,
 		page,
 		request
 	}) => {
@@ -767,7 +770,9 @@ test.describe('A1 — Grevenmire pools', () => {
 
 		// Raise the level through the server-side award a quest turn-in pays through, then reload the play route so
 		// the shell reads the prepared row from the server.
-		await prepareJourneyCharacter(request, characterId, await gameToken(page));
+		await withDevSetupToken(browser, (token) =>
+			prepareJourneyCharacter(request, characterId, token)
+		);
 		await page.goto(`/play/${characterId}`);
 		await expect(page.locator('.map-node-cell button').first()).toBeVisible({ timeout: 30_000 });
 

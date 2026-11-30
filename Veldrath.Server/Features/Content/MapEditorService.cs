@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using RealmEngine.Core.Features.Achievements.Services;
 using RealmEngine.Data.Persistence;
 using RealmEngine.Data.Validation;
 using RealmEngine.Shared.Models;
@@ -241,6 +242,26 @@ public class MapEditorService(ContentDbContext db, ILogger<MapEditorService> log
                 $"Map '{mapId}' is at version {map.Version}; reload before saving.");
         }
 
+        // Gameplay reads the stored graph of every active map, so a save over a live map would put a graph no
+        // reviewer has seen in front of players the moment it commits. Author saves stay refused until map
+        // revisions can publish an approved copy — retirement is not a way out, because most live maps are
+        // referenced by other maps' nodes and DeactivateAsync refuses them. The client shows this sentence
+        // verbatim, so it names the freeze rather than sending the author down a path that cannot work yet.
+        if (map.IsActive && !caller.SeesEveryDraft)
+        {
+            logger.LogInformation(
+                "Refused a save of {MapId}: it is live and account {AccountId} cannot take it out of play",
+                mapId,
+                caller.AccountId);
+
+            return new MapGraphSaveResponse(
+                false,
+                StatusConflict,
+                map.Version,
+                [],
+                LiveMapSaveRefusal(mapId));
+        }
+
         var issues = await ValidateWorldAsync(mapId, candidate, cancellationToken);
         var errors = issues.Where(issue => issue.Severity == "Error").ToList();
 
@@ -266,15 +287,34 @@ public class MapEditorService(ContentDbContext db, ILogger<MapEditorService> log
     }
 
     /// <summary>
-    /// Runs the same world validation a save runs, without persisting anything.
+    /// Runs the world rules over the submitted graph without persisting anything, against the world the caller
+    /// can see: the preview an author gets while they work.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The pass reads the same scoped snapshot the read path does: the maps the caller may see, plus the
+    /// candidate. An exit pointing at another author's private draft is therefore reported exactly like an exit
+    /// pointing at nothing — <c>target_map_unknown</c> — because a draft belongs to its author until a reviewer
+    /// approves it, and the preview must not confirm that a hidden map exists. An exit to the caller's own
+    /// draft, to a live map, or to a draft the caller may review stays a valid target, and a candidate whose id
+    /// is not stored is validated from the graph that was submitted rather than from a row it cannot read.
+    /// </para>
+    /// <para>
+    /// The result is a preview, not a promise. Save, submit and approval re-run the rules over the whole
+    /// catalog, so a graph this pass accepts can still be refused there. Issues are reported for this
+    /// candidate's map id and for the unscoped diagnostics only, so a defect belonging to a sibling map — even
+    /// one visibility introduced — is never attributed to this graph.
+    /// </para>
+    /// </remarks>
     /// <param name="mapId">Map identifier from the route.</param>
     /// <param name="candidate">The graph to validate.</param>
+    /// <param name="caller">Whose visible world the graph is checked against.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>Whether a save would accept the graph, and every issue the author needs to see.</returns>
+    /// <returns>Whether this preview accepts the graph, and every issue the caller needs to see.</returns>
     public async Task<MapGraphValidationResponse> ValidateAsync(
         string mapId,
         MapGraphDto candidate,
+        MapCaller caller,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(mapId))
@@ -298,15 +338,16 @@ public class MapEditorService(ContentDbContext db, ILogger<MapEditorService> log
                 ]);
         }
 
-        var issues = await ValidateWorldAsync(mapId, candidate, cancellationToken);
+        var world = await LoadVisibleWorldAsync(caller, cancellationToken);
+        var issues = ValidateWorld(world, mapId, candidate, MapValidationScope.CallerVisiblePreview);
         var isValid = issues.All(issue => !string.Equals(issue.Severity, "Error", StringComparison.OrdinalIgnoreCase));
 
         return new MapGraphValidationResponse(isValid, issues);
     }
 
     /// <summary>
-    /// Validates the candidate as part of the whole world, so a save cannot strand a room or point an exit at a
-    /// map that does not exist.
+    /// Validates the candidate as part of the whole catalog, which is what a save, a submission and a decision
+    /// are judged against.
     /// </summary>
     /// <param name="mapId">Map identifier the candidate claims to be.</param>
     /// <param name="candidate">The graph to validate.</param>
@@ -316,18 +357,27 @@ public class MapEditorService(ContentDbContext db, ILogger<MapEditorService> log
         string mapId,
         MapGraphDto candidate,
         CancellationToken cancellationToken = default) =>
-        ValidateWorld(await LoadWorldAsync(cancellationToken), mapId, candidate);
+        ValidateWorld(
+            await LoadWorldAsync(cancellationToken),
+            mapId,
+            candidate,
+            MapValidationScope.WholeCatalog);
 
     /// <summary>The catalog the world rules read, loaded once so a pass over many maps loads it once.</summary>
     /// <param name="Maps">Every authored map, with its nodes and edges.</param>
     /// <param name="Locations">Every zone location, which is how a node's reference is resolved.</param>
+    /// <param name="UnlockKeys">
+    /// The content that can satisfy a gate, by unlock type: seeded quests and items, and the achievements the
+    /// game declares in code.
+    /// </param>
     private sealed record MapWorld(
         IReadOnlyList<MapEntity> Maps,
-        IReadOnlyList<RealmEngine.Data.Entities.ZoneLocation> Locations);
+        IReadOnlyList<RealmEngine.Data.Entities.ZoneLocation> Locations,
+        IReadOnlyDictionary<string, IReadOnlySet<string>> UnlockKeys);
 
     /// <summary>Loads the whole catalog the world rules need.</summary>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>The maps, each with its nodes and edges, and every zone location.</returns>
+    /// <returns>The maps, each with its nodes and edges, every zone location, and the slugs a gate may name.</returns>
     private async Task<MapWorld> LoadWorldAsync(CancellationToken cancellationToken)
     {
         var maps = await db.Maps
@@ -338,18 +388,63 @@ public class MapEditorService(ContentDbContext db, ILogger<MapEditorService> log
 
         var locations = await db.ZoneLocations.AsNoTracking().ToListAsync(cancellationToken);
 
-        return new MapWorld(maps, locations);
+        var unlockKeys = new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["quest"] = (await db.Quests.AsNoTracking().Select(quest => quest.Slug).ToListAsync(cancellationToken))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase),
+            ["item"] = (await db.Items.AsNoTracking().Select(item => item.Slug).ToListAsync(cancellationToken))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase),
+            ["achievement"] = AchievementService.KnownIds,
+        };
+
+        return new MapWorld(maps, locations, unlockKeys);
+    }
+
+    /// <summary>Loads the catalog snapshot the caller may see, for the read-only preview.</summary>
+    /// <remarks>
+    /// The catalog is loaded and then narrowed through <see cref="MapCaller.CanSee(MapEntity)"/>, the one place
+    /// the map visibility rule lives, rather than re-spelling the predicate in a query that could drift from it.
+    /// Filtering the <em>snapshot</em> — not the response — is what keeps a hidden graph out of every set the
+    /// rules derive from it: known maps, known nodes, known region and zone slugs, and the live-map set. Zone
+    /// locations and unlock keys are catalog facts rather than authored graphs, so they pass through unchanged.
+    /// </remarks>
+    /// <param name="caller">Whose visible world to load.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The catalog snapshot with only the maps this caller may read.</returns>
+    private async Task<MapWorld> LoadVisibleWorldAsync(MapCaller caller, CancellationToken cancellationToken)
+    {
+        var world = await LoadWorldAsync(cancellationToken);
+
+        return world with { Maps = world.Maps.Where(caller.CanSee).ToList() };
+    }
+
+    /// <summary>Which maps a validation pass treats as the world it checks a candidate against.</summary>
+    private enum MapValidationScope
+    {
+        /// <summary>
+        /// Every stored map: what a save, a submission and a reviewer's decision are judged against, because
+        /// shipping a graph has to leave the whole world walkable.
+        /// </summary>
+        WholeCatalog,
+
+        /// <summary>
+        /// Only the maps the caller may see, plus the submitted candidate: what the read-only preview reports
+        /// on, and therefore also how far its issue projection reaches.
+        /// </summary>
+        CallerVisiblePreview,
     }
 
     /// <summary>Validates the candidate as part of the world snapshot it is given.</summary>
     /// <param name="world">The catalog snapshot to validate against.</param>
     /// <param name="mapId">Map identifier the candidate claims to be.</param>
     /// <param name="candidate">The graph to validate.</param>
+    /// <param name="scope">Which maps the snapshot holds, which decides how far the issues are projected.</param>
     /// <returns>The issues that belong to this map, plus an exit pointing at a map that does not exist.</returns>
     private static IReadOnlyList<MapGraphIssueDto> ValidateWorld(
         MapWorld world,
         string mapId,
-        MapGraphDto candidate)
+        MapGraphDto candidate,
+        MapValidationScope scope)
     {
         var maps = world.Maps;
 
@@ -402,13 +497,18 @@ public class MapEditorService(ContentDbContext db, ILogger<MapEditorService> log
             knownLocationSlugs: locationSlugs.ToHashSet(StringComparer.OrdinalIgnoreCase),
             dungeonZoneSlugs: dungeonZoneSlugs,
             locationZones: locationZones,
-            liveMapIds: liveMapIds);
+            liveMapIds: liveMapIds,
+            knownUnlockKeys: world.UnlockKeys);
 
+        // A whole-catalog pass also hands back every exit that points at a map that does not exist, because
+        // fixing the world is the point of the check. The preview must not: with the hidden maps removed from
+        // the snapshot, a sibling's `target_map_unknown` can be an artifact of what this caller cannot see, so
+        // projecting it would let an unrelated draft report itself as a defect of the candidate.
         return result.Issues
             .Where(issue =>
                 issue.MapId is null ||
                 string.Equals(issue.MapId, mapId, StringComparison.OrdinalIgnoreCase) ||
-                issue.Code is "target_map_unknown")
+                (scope == MapValidationScope.WholeCatalog && issue.Code is "target_map_unknown"))
             .Select(issue => new MapGraphIssueDto(
                 issue.Code,
                 issue.Message,
@@ -930,7 +1030,7 @@ public class MapEditorService(ContentDbContext db, ILogger<MapEditorService> log
 
         if (stored is null) return null;
 
-        var issues = ValidateWorld(world, summary.Id, ToDto(stored));
+        var issues = ValidateWorld(world, summary.Id, ToDto(stored), MapValidationScope.WholeCatalog);
         var errors = issues.Count(issue =>
             string.Equals(issue.Severity, "Error", StringComparison.OrdinalIgnoreCase));
 
@@ -980,6 +1080,20 @@ public class MapEditorService(ContentDbContext db, ILogger<MapEditorService> log
             0,
             [],
             "This map belongs to another account, and this account cannot manage content.");
+
+    /// <summary>
+    /// The refusal an author sees when they try to save over a live map.
+    /// </summary>
+    /// <remarks>
+    /// The client renders this sentence verbatim, so it names the freeze rather than a workaround. Retirement
+    /// is not an authoring workflow: most live maps are referenced by other maps' nodes, and
+    /// <see cref="DeactivateAsync"/> refuses those, so the old "deactivate, edit, submit, approve" instructions
+    /// sent the author down a path that cannot work until map revisions exist.
+    /// </remarks>
+    /// <param name="mapId">Map identifier being saved.</param>
+    /// <returns>The refusal message.</returns>
+    private static string LiveMapSaveRefusal(string mapId) =>
+        $"Map '{mapId}' is live. Authors cannot save changes to live maps until map revisions are supported.";
 
     private async Task<IReadOnlyList<string>> ReferringNodesAsync(
         string mapId,

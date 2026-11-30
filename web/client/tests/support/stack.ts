@@ -85,6 +85,11 @@ export function makeAccount(prefix: string): TestAccount {
 /**
  * Registers through the real form, so Better Auth owns the session exactly as it does for a player.
  *
+ * Sign-up deliberately does not sign the new account in (see `autoSignIn` in `lib/server/auth`):
+ * a session minted only for a new address is the signal email-enumeration protection exists to
+ * remove. The form therefore lands on the sign-in page, and the helper signs in the way a player
+ * would — which is also the path a duplicate address takes, so both end the same way.
+ *
  * @param page Any page in a fresh browser context.
  * @param account The credentials to create.
  */
@@ -95,7 +100,8 @@ export async function register(page: Page, account: TestAccount): Promise<void> 
 	await page.locator('input[autocomplete="new-password"]').nth(0).fill(account.password);
 	await page.locator('input[autocomplete="new-password"]').nth(1).fill(account.password);
 	await page.getByRole('button', { name: /create account/i }).click();
-	await page.waitForURL(/\/(game|characters)/, { timeout: 30_000 });
+	await page.waitForURL(/\/login\?registered=1/, { timeout: 30_000 });
+	await signIn(page, account);
 }
 
 /**
@@ -115,8 +121,9 @@ export async function signIn(page: Page, account: TestAccount): Promise<void> {
 /**
  * Grants roles by writing the Identity join table.
  *
- * There is no bootstrap admin: `POST /api/admin/users/{id}/roles` needs an account that already holds
- * `admin.manage_users`, which is a chicken-and-egg problem for a fresh database. The role itself is
+ * There is no bootstrap admin: `POST /api/admin/roles/users/{id}/roles` needs an account that already
+ * holds `admin.roles`, which is a chicken-and-egg problem for a fresh database. (The other half of the
+ * split, `admin.users`, administers accounts and does not grant this call.) The role itself is
  * seeded with its permission claims at startup ([`Roles.DefaultPermissionsFor`]), so mapping the
  * account to the role row is all that is missing — and a reload then sees the new claims, because
  * `JwtClaimsEnrichment` resolves them per request.

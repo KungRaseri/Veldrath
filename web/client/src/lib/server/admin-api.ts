@@ -106,7 +106,7 @@ export interface UserFilters {
 	pageSize?: number;
 }
 
-/** Lists users (admin `manage_users`). */
+/** Lists users (admin `admin.users`). */
 export function listUsers(identity: GameIdentity, filters: UserFilters = {}) {
 	return gameApiFetch<AdminUserList>(identity, '/api/admin/users', {
 		query: {
@@ -120,35 +120,64 @@ export function listUsers(identity: GameIdentity, filters: UserFilters = {}) {
 	});
 }
 
-/** Loads one user (admin `manage_users`). */
+/** Loads one user (admin `admin.users`). */
 export function getUser(identity: GameIdentity, id: string) {
 	return gameApiFetch<PlayerDetail>(identity, `/api/admin/users/${id}`);
 }
 
-/** Assigns a role (admin `manage_users`). */
+/**
+ * The authority slice of an account: what it may do, without the account-administration fields
+ * (email, ban and mute state, warnings) that `PlayerDetail` carries.
+ */
+export interface AccountAuthority {
+	id: string;
+	username: string;
+	roles: string[];
+	userPermissions: string[];
+	effectivePermissions: string[];
+}
+
+/** Reads one account's roles and permissions (admin `admin.roles`, not `admin.users`). */
+export function getUserAuthority(identity: GameIdentity, id: string) {
+	return gameApiFetch<AccountAuthority>(identity, `/api/admin/roles/users/${id}`);
+}
+
+/** Opens an account by username for the role page (admin `admin.roles`). */
+export function getUserAuthorityByUsername(identity: GameIdentity, username: string) {
+	return gameApiFetch<AccountAuthority>(
+		identity,
+		`/api/admin/roles/users/by-username/${encodeURIComponent(username)}`
+	);
+}
+
+/** Assigns a role (admin `admin.roles`). */
 export function assignRole(identity: GameIdentity, id: string, role: string) {
-	return gameApiFetch<null>(identity, `/api/admin/users/${id}/roles`, { json: { role } });
+	return gameApiFetch<null>(identity, `/api/admin/roles/users/${id}/roles`, { json: { role } });
 }
 
-/** Revokes a role (admin `manage_users`). */
+/** Revokes a role (admin `admin.roles`). */
 export function revokeRole(identity: GameIdentity, id: string, role: string) {
-	return gameApiFetch<null>(identity, `/api/admin/users/${id}/roles/${encodeURIComponent(role)}`, {
-		method: 'DELETE'
-	});
+	return gameApiFetch<null>(
+		identity,
+		`/api/admin/roles/users/${id}/roles/${encodeURIComponent(role)}`,
+		{
+			method: 'DELETE'
+		}
+	);
 }
 
-/** Grants a per-user permission (admin `manage_users`). */
+/** Grants a per-user permission (admin `admin.roles`). */
 export function grantPermission(identity: GameIdentity, id: string, permission: string) {
-	return gameApiFetch<null>(identity, `/api/admin/users/${id}/permissions`, {
+	return gameApiFetch<null>(identity, `/api/admin/roles/users/${id}/permissions`, {
 		json: { permission }
 	});
 }
 
-/** Revokes a per-user permission (admin `manage_users`). */
+/** Revokes a per-user permission (admin `admin.roles`). */
 export function revokePermission(identity: GameIdentity, id: string, permission: string) {
 	return gameApiFetch<null>(
 		identity,
-		`/api/admin/users/${id}/permissions/${encodeURIComponent(permission)}`,
+		`/api/admin/roles/users/${id}/permissions/${encodeURIComponent(permission)}`,
 		{ method: 'DELETE' }
 	);
 }

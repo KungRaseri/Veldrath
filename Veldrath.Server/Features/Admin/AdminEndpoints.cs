@@ -17,14 +17,18 @@ namespace Veldrath.Server.Features.Admin;
 
 /// <summary>
 /// Minimal API endpoints for server administration.
-/// All endpoints in this group require the <c>manage_users</c> permission claim.
+/// Account and audit endpoints under <c>/api/admin</c> require the <c>admin.users</c> permission claim;
+/// role and permission mutation lives on its own <c>/api/admin/roles</c> group, which requires
+/// <c>admin.roles</c> instead, so "may administer accounts" and "may hand out authority" stay separable.
 ///
 /// GET    /api/admin/users                            — list accounts (paginated, filterable)
 /// GET    /api/admin/users/{id}                       — account detail with roles + effective permissions
-/// POST   /api/admin/users/{id}/roles                 — assign a role to an account
-/// DELETE /api/admin/users/{id}/roles/{role}          — revoke a role from an account
-/// POST   /api/admin/users/{id}/permissions           — grant a per-user permission claim
-/// DELETE /api/admin/users/{id}/permissions/{perm}    — revoke a per-user permission claim
+/// GET    /api/admin/roles/users/{id}                 — an account's roles and permissions only (admin.roles)
+/// GET    /api/admin/roles/users/by-username/{name}   — the same authority slice, looked up by username (admin.roles)
+/// POST   /api/admin/roles/users/{id}/roles           — assign a role to an account (admin.roles)
+/// DELETE /api/admin/roles/users/{id}/roles/{role}    — revoke a role from an account (admin.roles)
+/// POST   /api/admin/roles/users/{id}/permissions     — grant a per-user permission claim (admin.roles)
+/// DELETE /api/admin/roles/users/{id}/permissions/{perm} — revoke a per-user permission claim (admin.roles)
 /// POST   /api/admin/players/kick                     — forcibly disconnect an active session
 /// POST   /api/admin/players/ban                      — ban an account and kick active sessions
 /// POST   /api/admin/players/unban                    — lift an existing ban
@@ -46,23 +50,35 @@ public static class AdminEndpoints
     /// <summary>Registers all admin and moderation endpoints on the provided route builder.</summary>
     public static IEndpointRouteBuilder MapAdminEndpoints(this IEndpointRouteBuilder app)
     {
-        // ── Group 1: admin-only operations (manage_users required) ────────────────
-        // Keeps user/role/permission management and the audit log out of reach for Moderators.
+        // ── Group 1: admin-only account operations (admin.users required) ─────────
+        // Keeps account administration and the audit log out of reach for Moderators.
         var adminGroup = app.MapGroup("/api/admin")
             .WithTags("Admin")
             .RequireAuthorization(Auth.Permissions.ManageUsers);
 
         adminGroup.MapGet("/users", ListUsersAsync);
         adminGroup.MapGet("/users/{id:guid}", GetUserAsync);
-        adminGroup.MapPost("/users/{id:guid}/roles", AssignRoleAsync);
-        adminGroup.MapDelete("/users/{id:guid}/roles/{role}", RevokeRoleAsync);
-        adminGroup.MapPost("/users/{id:guid}/permissions", GrantPermissionAsync);
-        adminGroup.MapDelete("/users/{id:guid}/permissions/{permission}", RevokePermissionAsync);
         adminGroup.MapGet("/audit", GetAuditLogAsync);
         adminGroup.MapGet("/sessions", GetSessionsAsync);
         adminGroup.MapGet("/status", GetServerStatusAsync);
         adminGroup.MapGet("/instances", ListInstancesAsync);
         adminGroup.MapDelete("/instances/{id:guid}", PurgeInstanceAsync);
+
+        // ── Group 1b: role and permission mutation (admin.roles required) ─────────
+        // Separate from account administration on purpose: admin.users administers accounts, admin.roles
+        // hands out authority. Both handlers also refuse any mutation aimed at the caller's own account.
+        var roleGroup = app.MapGroup("/api/admin/roles")
+            .WithTags("Roles")
+            .RequireAuthorization(Auth.Permissions.ManageRoles);
+
+        roleGroup.MapGet("/users/{id:guid}", GetUserAuthorityAsync);
+        // The role-management page opens an account by username, because the account list itself is
+        // gated on admin.users; without this a role manager has to know a GUID to hand out a role.
+        roleGroup.MapGet("/users/by-username/{username}", GetUserAuthorityByUsernameAsync);
+        roleGroup.MapPost("/users/{id:guid}/roles", AssignRoleAsync);
+        roleGroup.MapDelete("/users/{id:guid}/roles/{role}", RevokeRoleAsync);
+        roleGroup.MapPost("/users/{id:guid}/permissions", GrantPermissionAsync);
+        roleGroup.MapDelete("/users/{id:guid}/permissions/{permission}", RevokePermissionAsync);
 
         // ── Group 2: per-permission moderation actions ────────────────────────────
         // No group-level permission requirement — each endpoint enforces its own claim.
@@ -208,13 +224,74 @@ public static class AdminEndpoints
         return Results.Ok(dto);
     }
 
+    /// <summary>
+    /// Reads an account's authority — roles, direct permission grants, and their union — for a caller who may hand
+    /// out authority but may not administer accounts.
+    /// </summary>
+    /// <remarks>
+    /// The role controls live on the account page, so whoever holds <c>admin.roles</c> has to be able to see what an
+    /// account already has; without this read the split would be unusable, because
+    /// <c>GET /api/admin/users/{id}</c> is gated on <c>admin.users</c>. Only the authority fields are returned —
+    /// email, ban/mute state and warnings stay behind <c>admin.users</c>.
+    /// </remarks>
+    private static async Task<IResult> GetUserAuthorityAsync(
+        Guid id,
+        [FromServices] UserManager<PlayerAccount> userManager,
+        [FromServices] RoleManager<IdentityRole<Guid>> roleManager)
+    {
+        var user = await userManager.FindByIdAsync(id.ToString());
+        if (user is null) return Results.NotFound();
+
+        return Results.Ok(await BuildAuthorityAsync(user, userManager, roleManager));
+    }
+
+    /// <summary>
+    /// Resolves an account by username and returns the same authority slice as
+    /// <c>GET /api/admin/roles/users/{id}</c>.
+    /// </summary>
+    /// <remarks>
+    /// The role-management page has no account list to pick from — that list is part of account administration —
+    /// so a caller who may hand out authority opens an account by name instead of by GUID. Identity's
+    /// <see cref="UserManager{TUser}.FindByNameAsync"/> compares normalised names, so the lookup is case-insensitive.
+    /// </remarks>
+    private static async Task<IResult> GetUserAuthorityByUsernameAsync(
+        string username,
+        [FromServices] UserManager<PlayerAccount> userManager,
+        [FromServices] RoleManager<IdentityRole<Guid>> roleManager)
+    {
+        var user = await userManager.FindByNameAsync(username);
+        if (user is null) return Results.NotFound();
+
+        return Results.Ok(await BuildAuthorityAsync(user, userManager, roleManager));
+    }
+
+    /// <summary>The authority slice the <c>admin.roles</c> reads share: roles, direct grants, and their union.</summary>
+    private static async Task<AccountAuthorityDto> BuildAuthorityAsync(
+        PlayerAccount user,
+        UserManager<PlayerAccount> userManager,
+        RoleManager<IdentityRole<Guid>> roleManager)
+    {
+        var userPermissions = (await userManager.GetClaimsAsync(user))
+            .Where(c => c.Type == Auth.RolePermissionResolver.PermissionClaimType)
+            .Select(c => c.Value)
+            .ToList();
+        var (roles, effectivePermissions) = await Auth.RolePermissionResolver.ResolveAsync(user, userManager, roleManager);
+
+        return new AccountAuthorityDto(
+            user.Id, user.UserName!, [.. roles], userPermissions, [.. effectivePermissions]);
+    }
+
     private static async Task<IResult> AssignRoleAsync(
         Guid id,
         [FromBody] AssignRoleRequest request,
         ClaimsPrincipal actor,
         [FromServices] UserManager<PlayerAccount> userManager,
-        [FromServices] ApplicationDbContext db)
+        [FromServices] ApplicationDbContext db,
+        [FromServices] ILoggerFactory loggerFactory)
     {
+        if (IsSelfDirectedMutation(actor, id))
+            return RefuseSelfDirectedMutation(actor, loggerFactory, $"assign role '{request.Role}'");
+
         if (!Auth.Roles.All.Contains(request.Role, StringComparer.OrdinalIgnoreCase))
             return Results.BadRequest(new AdminActionResponse(false, $"Unknown role '{request.Role}'."));
 
@@ -262,8 +339,12 @@ public static class AdminEndpoints
         [FromBody] GrantPermissionRequest request,
         ClaimsPrincipal actor,
         [FromServices] UserManager<PlayerAccount> userManager,
-        [FromServices] ApplicationDbContext db)
+        [FromServices] ApplicationDbContext db,
+        [FromServices] ILoggerFactory loggerFactory)
     {
+        if (IsSelfDirectedMutation(actor, id) && Auth.Permissions.AuthorityWidening.Contains(request.Permission))
+            return RefuseSelfDirectedMutation(actor, loggerFactory, $"grant permission '{request.Permission}'");
+
         if (!Auth.Permissions.All.Contains(request.Permission, StringComparer.OrdinalIgnoreCase))
             return Results.BadRequest(new AdminActionResponse(false, $"Unknown permission '{request.Permission}'."));
 
@@ -329,7 +410,8 @@ public static class AdminEndpoints
         ClaimsPrincipal actor,
         [FromServices] UserManager<PlayerAccount> userManager,
         [FromServices] ApplicationDbContext db,
-        [FromServices] IHubContext<GameHub> hub)
+        [FromServices] IHubContext<GameHub> hub,
+        [FromServices] Auth.IAccountAccessReader accounts)
     {
         if (request.DurationMinutes.HasValue && (request.DurationMinutes.Value < 1 || request.DurationMinutes.Value > 525600))
             return Results.BadRequest(new { error = "DurationMinutes must be between 1 and 525600 (1 year)." });
@@ -342,7 +424,13 @@ public static class AdminEndpoints
         user.BannedUntil = request.DurationMinutes.HasValue
             ? DateTimeOffset.UtcNow.AddMinutes(request.DurationMinutes.Value)
             : null;
-        await userManager.UpdateAsync(user);
+        var updated = await userManager.UpdateAsync(user);
+        if (!updated.Succeeded)
+            return Results.BadRequest(new AdminActionResponse(false, string.Join("; ", updated.Errors.Select(e => e.Description))));
+
+        // The cached snapshot is dropped only after Identity reports success, so the next bearer request in this
+        // process sees the ban instead of the pre-ban snapshot.
+        await accounts.EvictAsync(user.Id);
 
         var msg = request.DurationMinutes.HasValue
             ? $"You have been banned for {request.DurationMinutes} minutes. Reason: {request.Reason}"
@@ -358,7 +446,8 @@ public static class AdminEndpoints
         [FromBody] UnbanPlayerRequest request,
         ClaimsPrincipal actor,
         [FromServices] UserManager<PlayerAccount> userManager,
-        [FromServices] ApplicationDbContext db)
+        [FromServices] ApplicationDbContext db,
+        [FromServices] Auth.IAccountAccessReader accounts)
     {
         var user = await userManager.FindByIdAsync(request.AccountId.ToString());
         if (user is null) return Results.NotFound();
@@ -366,7 +455,13 @@ public static class AdminEndpoints
         user.IsBanned = false;
         user.BannedUntil = null;
         user.BanReason = null;
-        await userManager.UpdateAsync(user);
+        var updated = await userManager.UpdateAsync(user);
+        if (!updated.Succeeded)
+            return Results.BadRequest(new AdminActionResponse(false, string.Join("; ", updated.Errors.Select(e => e.Description))));
+
+        // An unban has to restore access on the next request, not when the access cache happens to expire.
+        await accounts.EvictAsync(user.Id);
+
         await WriteAuditAsync(db, actor, user.Id, user.UserName, "unban", null);
 
         return Results.Ok(new AdminActionResponse(true, $"Account {request.AccountId} unbanned."));
@@ -378,7 +473,8 @@ public static class AdminEndpoints
         [FromServices] UserManager<PlayerAccount> userManager,
         [FromServices] ApplicationDbContext db,
         [FromServices] IHubContext<GameHub> hub,
-        [FromServices] IOptions<ModerationOptions> options)
+        [FromServices] IOptions<ModerationOptions> options,
+        [FromServices] Auth.IAccountAccessReader accounts)
     {
         var user = await userManager.FindByIdAsync(request.AccountId.ToString());
         if (user is null) return Results.NotFound();
@@ -399,7 +495,13 @@ public static class AdminEndpoints
         {
             user.IsBanned = true;
             user.BanReason = $"Automatic ban: {user.WarnCount} warnings accumulated.";
-            await userManager.UpdateAsync(user);
+            var banUpdate = await userManager.UpdateAsync(user);
+            if (!banUpdate.Succeeded)
+                return Results.BadRequest(new AdminActionResponse(
+                    false, string.Join("; ", banUpdate.Errors.Select(e => e.Description))));
+
+            // The warning auto-ban has to stop the account's next bearer request and hub call in this process.
+            await accounts.EvictAsync(user.Id);
             autoBanned = true;
         }
 
@@ -576,14 +678,7 @@ public static class AdminEndpoints
         [FromServices] ApplicationDbContext db,
         [FromServices] HealthCheckService healthCheckService)
     {
-        var sessions = await db.PlayerSessions
-            .AsNoTracking()
-            .Include(s => s.Zone)
-            .Where(s => s.ZoneId != null)
-            .GroupBy(s => new { s.ZoneId, s.Zone!.Name })
-            .Select(g => new ZonePopulationDto(g.Key.ZoneId!, g.Key.Name, g.Count()))
-            .OrderByDescending(z => z.PlayerCount)
-            .ToListAsync();
+        var zonePopulations = await ZonePopulationQuery(db).ToListAsync();
 
         var total = await db.PlayerSessions.AsNoTracking().CountAsync();
         var registeredAccounts = await db.Users.AsNoTracking().CountAsync();
@@ -597,10 +692,57 @@ public static class AdminEndpoints
                 e.Value.Description ?? e.Value.Exception?.Message))
             .ToList();
 
-        return Results.Ok(new ServerStatusDto(total, sessions, _serverStartedAt, registeredAccounts, totalCharacters, healthChecks));
+        return Results.Ok(new ServerStatusDto(total, zonePopulations, _serverStartedAt, registeredAccounts, totalCharacters, healthChecks));
     }
 
+    /// <summary>
+    /// The zone-population aggregate behind <c>GET /api/admin/status</c>: one row per occupied zone, busiest first.
+    /// </summary>
+    /// <remarks>
+    /// The count is aggregated in SQL and the ordering is applied to the anonymous projection, with the
+    /// <see cref="ZonePopulationDto"/> built last. EF Core cannot translate an ordering over a member of a
+    /// constructor projection — it rejects the whole query instead — so the snapshot answered 500 on every
+    /// request until this shape was used. Kept as its own method so <c>AdminStatusQueryTests</c> can assert that
+    /// the production provider translates it.
+    /// </remarks>
+    /// <param name="db">The application database context.</param>
+    /// <returns>The untranslated zone-population query.</returns>
+    internal static IQueryable<ZonePopulationDto> ZonePopulationQuery(ApplicationDbContext db) =>
+        db.PlayerSessions
+            .AsNoTracking()
+            .Where(s => s.ZoneId != null)
+            .GroupBy(s => new { s.ZoneId, s.Zone!.Name })
+            .Select(g => new { ZoneId = g.Key.ZoneId!, ZoneName = g.Key.Name, PlayerCount = g.Count() })
+            .OrderByDescending(row => row.PlayerCount)
+            .Select(row => new ZonePopulationDto(row.ZoneId, row.ZoneName, row.PlayerCount));
+
     // ── Helpers ───────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// True when the caller is the account being modified. Checked in the handlers rather than in a route
+    /// group so the refusal survives any future regrouping of these endpoints.
+    /// </summary>
+    private static bool IsSelfDirectedMutation(ClaimsPrincipal actor, Guid targetAccountId)
+    {
+        var (actorId, _) = GetActor(actor);
+        return actorId != Guid.Empty && actorId == targetAccountId;
+    }
+
+    /// <summary>
+    /// Logs and refuses a mutation aimed at the caller's own account. Deliberately writes no
+    /// <c>denied</c> audit row: only completed mutations reach the audit trail, and a self-directed
+    /// attempt is refused before it touches anything.
+    /// </summary>
+    private static IResult RefuseSelfDirectedMutation(ClaimsPrincipal actor, ILoggerFactory loggerFactory, string attempted)
+    {
+        var (actorId, actorUsername) = GetActor(actor);
+        loggerFactory.CreateLogger(typeof(AdminEndpoints)).LogWarning(
+            "Refused a self-directed admin mutation: {ActorUsername} ({ActorId}) attempted to {Attempted} on their own account.",
+            actorUsername,
+            actorId,
+            attempted);
+        return Results.Forbid();
+    }
 
     private static (Guid Id, string Username) GetActor(ClaimsPrincipal user)
     {

@@ -221,7 +221,9 @@ Methods: `AddItemsAsync`, `AddItemAsync`, `HasInventorySpaceAsync`, `GetItemCoun
 - Tests asserting on `PowerDto.School` should check raw values (`"fire"`, `"arcane"`, etc.), not broad traditions.
 
 ### QuestDto — Partially-Unmapped Fields
-- `EfCoreQuestRepository.MapToModel` does **not** set `QuestType` or `Difficulty` on the shared `Quest` model. Those fields default to empty string. Only `Slug`, `Title` (= DisplayName), `DisplayName`, and `RarityWeight` are populated from the entity.
+- `EfCoreQuestRepository.MapToModel` does **not** set `QuestType` or `Difficulty` on the shared `Quest` model. Those fields default to empty string; `TypeKey` is the entity's category (`story`, `combat`), not the shared model's quest type, so it is not projected there either.
+- It **does** map `Objectives`, `GoldReward`, `XpReward` and `Description` (quest rows carry no description, so the first objective's authored `Description` is used). Objectives are keyed `<type>:<target>` (`talk:wayfarer-elder`) — the shape `QuestJournal.MatchesObjective` splits on — with duplicate keys summed and quantity floored at 1.
+- That mapping is load-bearing, not cosmetic: `AcceptQuestHubCommandHandler` copies exactly those fields into the journal, so a summary-only map made every shipped quest complete on accept with 0 gold / 0 xp and made every `AdvanceQuestObjectives` call a no-op. Pinned by `EfCoreQuestRepositoryTests` (`.Data.Tests`) and `QuestMutationHubCommandHandlerTests` (`.Server.Tests`) over the seeded `QuestsSeeder`.
 
 ### WeaponDto / ArmorDto / MaterialDto (session-19)
 - `WeaponDto(Slug, DisplayName, TypeKey, WeaponType, RarityWeight)` added to `Veldrath.Contracts/Content/ContentContracts.cs`
@@ -435,8 +437,14 @@ The desktop client and its test project were retired, so the old `[AvaloniaFact]
 - Value stamped at Release publish time via MSBuild target
 
 #### Rate Limiting by Policy
-- 5 named policies in `Program.cs`: `foundry-writes`, `admin-actions`, `auth-attempts` (per-IP), `jwt-renewal` (per-IP), `hub-commands`
-- Uses ASP.NET Core rate limiting with fixed-window and partitioned (per-IP) policies
+- 3 named policies in `Program.cs`: `foundry-writes`, `admin-actions`, `hub-commands`
+- ASP.NET Core rate limiting, fixed window, **partitioned per caller**: the authenticated account subject, or the client address (`X-Forwarded-For`, then the connection address) for a request with no usable subject — see `Infrastructure/RateLimitPartitionKey`
+- Each policy is one bucket *per caller per policy*, so one account cannot spend another's permits; the policy name is only the reporting unit in `RateLimitObservation`
+- Defaults per account per minute: `foundry-writes` 20, `admin-actions` 40, `hub-commands` 30 (capacity assumptions, not measured rates — no production traffic to size against on 2026-11-27)
+- `hub-commands` meters SignalR connection establishment (negotiate + transport upgrade), not hub invocations
+- Hub invocations get their own per-account budgets, one bucket per **channel** (`Hubs/HubInvocationRateLimiter`, enforced by `Hubs/HubInvocationRateLimitFilter`): chat = `Send*` (30/min), query = `Get*` + `Ping` (300/min), action = everything else (120/min). Config keys `RateLimit:HubChatInvocationsPerMinute`, `RateLimit:HubQueryInvocationsPerMinute`, `RateLimit:HubActionInvocationsPerMinute`; a value <= 0 disables that channel
+- The invocation limits were measured on 2026-11-27 with a local harness (never live traffic): the web client's own connect/reconnect sequence spends **11 invocations in one burst** — 9 reads and 2 gameplay (`SelectCharacter`, `EnterZone`) — and automatic reconnect replays it through `restoreSession`. Chat is never sent automatically. Refusal throws `HubException` and leaves the connection open
+- `RateLimitObservationFilter` still counts invocations when `RateLimit:Observe` is on and stays a pass-through when it is off
 
 #### Migration Repair Strategy
 - `RepairStaleMigrationsAsync` in `Program.cs` handles squashed migrations gracefully: drops dev DB, throws in production
@@ -665,8 +673,8 @@ for them, and the Avalonia `GameViewModel` it once mirrored is retired too.
   [`docs/content-packs.md`](../../docs/content-packs.md). **Do not make the seeder reconcile**: it would silently
   delete a row another authoring surface owns, which is the failure this decision exists to prevent.
 - **A map-graph edit is also a data migration, but its seeder cannot be made to reconcile at all.** `MapGraphSeeder`
-  is bootstrap-only — it returns as soon as `Maps` has a row (`MapGraphSeeder.cs:21-22`) — and the server migrates the
-  content database before seeding (`Program.cs:409`, `:416`), so a seeded database keeps its graph until a reviewed,
+  is bootstrap-only — it returns as soon as `Maps` has a row (`MapGraphSeeder.cs:73-74`) — and the server migrates the
+  content database before seeding (`Program.cs:456`, `:463`), so a seeded database keeps its graph until a reviewed,
   data-only `ContentDbContext` migration patches it. Maps and nodes are keyed by authored string ids; an edge is keyed
   by a generated `uuid` but identified by its natural slot `(MapId, FromNodeId, Direction)`, which is unique
   (`ContentModelConfiguration.cs:345`, `:352`) — the same authored graph seeded twice has the same slots and different
@@ -676,6 +684,13 @@ for them, and the Avalonia `GameViewModel` it once mirrored is retired too.
   compensating migration). A seed-time walk the new door displaces may be re-homed only when declared and verified —
   #270 moves Aldenmere's market walk East to North. Procedure, conflict rules and rollout proof:
   [`docs/content-packs.md`](../../docs/content-packs.md); executable gate: `scripts/verify-map-graph-upgrade.sh`.
+  **A graph the derivation changed wholesale is the same procedure with a wider diff.** #358 replaced the authored
+  graph with the one derived from `ZoneLocation` + `ZoneLocationConnection` + `Zone.RegionId`, and only 23 of the 335
+  authored edge slots survive equivalence, so `RedriveMapGraphFromZoneLocations` removes every node and edge no
+  content row justifies (the `:entry` arrival nodes included), inserts the derived rows, and converges door targets
+  and entry flags — never text, layout, uuid or label of a row that is already equivalent. The gate proves the
+  upgraded seed-owned graph digests identically to a fresh seed (node ids + topology, edge slots + topology, entry
+  nodes) and that the pre-#270 seed reaches it through both migrations in order.
 
 ### Placed actor instances (A2, 2026-11-20)
 

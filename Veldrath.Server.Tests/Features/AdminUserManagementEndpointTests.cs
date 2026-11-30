@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Veldrath.Server.Data;
 using Veldrath.Server.Data.Entities;
+using Veldrath.Server.Features.Auth;
 using Veldrath.Server.Tests.Infrastructure;
 
 namespace Veldrath.Server.Tests.Features;
@@ -25,6 +26,7 @@ internal sealed record AdminUserPage(int Total, int Page, int PageSize, List<Pla
 public class AdminUserManagementEndpointTests(WebAppFactory factory)
 {
     private const string AdminUsers = "/api/admin/users";
+    private const string AdminRoles = "/api/admin/roles/users";
 
     private async Task<HttpClient> AdminClientAsync(string username) =>
         await AuthedClientAsync(username, "Admin");
@@ -41,6 +43,47 @@ public class AdminUserManagementEndpointTests(WebAppFactory factory)
         var client = factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
         return client;
+    }
+
+    /// <summary>
+    /// Builds a client for an account that holds only the supplied <c>permission</c> claims and no role, so a test
+    /// can prove that the ability to administer accounts (<c>admin.users</c>) and the ability to hand out
+    /// authority (<c>admin.roles</c>) are separate grants.
+    /// </summary>
+    private async Task<(HttpClient Client, Guid AccountId)> PermissionOnlyClientAsync(
+        string username,
+        params string[] permissions)
+    {
+        var (_, accountId) = await factory.CreateAccountTokenAsync(username);
+
+        await WithAccountAsync(username, async (userManager, user) =>
+        {
+            foreach (var permission in permissions)
+            {
+                var added = await userManager.AddClaimAsync(
+                    user,
+                    new Claim(RolePermissionResolver.PermissionClaimType, permission));
+                added.Succeeded.Should().BeTrue(string.Join("; ", added.Errors.Select(e => e.Description)));
+            }
+        });
+
+        // The account's access snapshot may already be cached from an earlier request.
+        AccountProvisioningService.Invalidate(accountId);
+
+        var (token, _) = await factory.CreateAccountTokenAsync(username);
+        var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return (client, accountId);
+    }
+
+    private async Task<List<string>> PermissionsOfAsync(string username)
+    {
+        var permissions = new List<string>();
+        await WithAccountAsync(username, async (um, user) =>
+            permissions.AddRange((await um.GetClaimsAsync(user))
+                .Where(c => c.Type == RolePermissionResolver.PermissionClaimType)
+                .Select(c => c.Value)));
+        return permissions;
     }
 
     private async Task<Guid> RegisterAsync(string username, params string[] roles) =>
@@ -375,7 +418,7 @@ public class AdminUserManagementEndpointTests(WebAppFactory factory)
         detail.MutedUntil.Should().BeCloseTo(mutedUntil, TimeSpan.FromSeconds(1));
     }
 
-    // ── POST /api/admin/users/{id}/roles ──────────────────────────────────────
+    // ── POST /api/admin/roles/users/{id}/roles ────────────────────────────────
 
     [Fact]
     public async Task AssignRole_UnknownRole_ReturnsBadRequest()
@@ -383,7 +426,7 @@ public class AdminUserManagementEndpointTests(WebAppFactory factory)
         var accountId = await RegisterAsync("AdmUsr_AssignBadRole");
         using var client = await AdminClientAsync("AdmUsr_AssignBadRoleAdmin");
 
-        var response = await client.PostAsJsonAsync($"{AdminUsers}/{accountId}/roles",
+        var response = await client.PostAsJsonAsync($"{AdminRoles}/{accountId}/roles",
             new AssignRoleRequest("SupremeOverlord"));
 
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
@@ -397,7 +440,7 @@ public class AdminUserManagementEndpointTests(WebAppFactory factory)
     {
         using var client = await AdminClientAsync("AdmUsr_AssignNoAccount");
 
-        var response = await client.PostAsJsonAsync($"{AdminUsers}/{Guid.NewGuid()}/roles",
+        var response = await client.PostAsJsonAsync($"{AdminRoles}/{Guid.NewGuid()}/roles",
             new AssignRoleRequest("Curator"));
 
         response.StatusCode.Should().Be(HttpStatusCode.NotFound);
@@ -409,7 +452,7 @@ public class AdminUserManagementEndpointTests(WebAppFactory factory)
         var accountId = await RegisterAsync("AdmUsr_AssignNew");
         using var client = await AdminClientAsync("AdmUsr_AssignNewAdmin");
 
-        var response = await client.PostAsJsonAsync($"{AdminUsers}/{accountId}/roles",
+        var response = await client.PostAsJsonAsync($"{AdminRoles}/{accountId}/roles",
             new AssignRoleRequest("Curator"));
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -432,7 +475,7 @@ public class AdminUserManagementEndpointTests(WebAppFactory factory)
         var accountId = await RegisterAsync("AdmUsr_AssignAgain", "Curator");
         using var client = await AdminClientAsync("AdmUsr_AssignAgainAdmin");
 
-        var response = await client.PostAsJsonAsync($"{AdminUsers}/{accountId}/roles",
+        var response = await client.PostAsJsonAsync($"{AdminRoles}/{accountId}/roles",
             new AssignRoleRequest("Curator"));
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -448,20 +491,176 @@ public class AdminUserManagementEndpointTests(WebAppFactory factory)
     {
         using var client = await PlainClientAsync("AdmUsr_AssignPlain");
 
-        var response = await client.PostAsJsonAsync($"{AdminUsers}/{Guid.NewGuid()}/roles",
+        var response = await client.PostAsJsonAsync($"{AdminRoles}/{Guid.NewGuid()}/roles",
             new AssignRoleRequest("Admin"));
 
         response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
     }
 
-    // ── DELETE /api/admin/users/{id}/roles/{role} ─────────────────────────────
+    [Fact]
+    public async Task AssignRole_IsForbidden_ForAnAccountWithManageUsersOnly()
+    {
+        var (client, _) = await PermissionOnlyClientAsync("AdmUsr_UsersOnly", Permissions.ManageUsers);
+        using var ownedClient = client;
+        var targetId = await RegisterAsync("AdmUsr_UsersOnlyTarget");
+
+        var response = await client.PostAsJsonAsync($"{AdminRoles}/{targetId}/roles",
+            new AssignRoleRequest("Admin"));
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden,
+            "admin.users administers accounts, it does not hand out authority");
+        (await RolesOfAsync("AdmUsr_UsersOnlyTarget")).Should().BeEmpty();
+        (await AuditEntriesAsync("assign_role", targetId)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task AssignRole_IsAllowed_ForAnAccountWithManageRoles()
+    {
+        var (client, _) = await PermissionOnlyClientAsync("AdmUsr_RolesOnly", Permissions.ManageRoles);
+        using var ownedClient = client;
+        var targetId = await RegisterAsync("AdmUsr_RolesOnlyTarget");
+
+        var response = await client.PostAsJsonAsync($"{AdminRoles}/{targetId}/roles",
+            new AssignRoleRequest("Curator"));
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await RolesOfAsync("AdmUsr_RolesOnlyTarget")).Should().Contain("Curator");
+    }
+
+    [Fact]
+    public async Task AssignRole_RefusesSelfAssignment()
+    {
+        var (client, accountId) = await PermissionOnlyClientAsync("AdmUsr_AssignSelf", Permissions.ManageRoles);
+        using var ownedClient = client;
+
+        var response = await client.PostAsJsonAsync($"{AdminRoles}/{accountId}/roles",
+            new AssignRoleRequest("Curator"));
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden,
+            "admin.roles may hand out authority, but never to its own holder");
+        (await RolesOfAsync("AdmUsr_AssignSelf")).Should().BeEmpty();
+        (await AuditEntriesAsync("assign_role", accountId)).Should().BeEmpty(
+            "a refused self-assignment is not an auditable change");
+    }
+
+    // ── GET /api/admin/roles/users/{id} ───────────────────────────────────────
+
+    [Fact]
+    public async Task GetUserAuthority_IsAllowed_ForAnAccountWithManageRoles()
+    {
+        var (client, _) = await PermissionOnlyClientAsync("AdmUsr_AuthorityRead", Permissions.ManageRoles);
+        using var ownedClient = client;
+        var targetId = await RegisterAsync("AdmUsr_AuthorityTarget", "Curator");
+
+        var response = await client.GetAsync($"{AdminRoles}/{targetId}");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK,
+            "a role manager has to see what an account already holds before changing it");
+        var dto = await response.Content.ReadFromJsonAsync<AccountAuthorityDto>();
+        dto.Should().NotBeNull();
+        dto!.Id.Should().Be(targetId);
+        dto.Username.Should().Be("AdmUsr_AuthorityTarget");
+        dto.Roles.Should().Contain("Curator");
+        dto.UserPermissions.Should().BeEmpty();
+        dto.EffectivePermissions.Should().Contain(Permissions.ReviewSubmissions,
+            "the read reports the role's permission claims, not only the account's own");
+    }
+
+    [Fact]
+    public async Task GetUserAuthority_IsForbidden_ForAnAccountWithManageUsersOnly()
+    {
+        var (client, _) = await PermissionOnlyClientAsync("AdmUsr_AuthorityUsersOnly", Permissions.ManageUsers);
+        using var ownedClient = client;
+        var targetId = await RegisterAsync("AdmUsr_AuthorityUsersTarget");
+
+        var response = await client.GetAsync($"{AdminRoles}/{targetId}");
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden,
+            "reading authority is part of the role-management surface, not account administration");
+    }
+
+    [Fact]
+    public async Task GetUserAuthority_UnknownAccount_ReturnsNotFound()
+    {
+        var (client, _) = await PermissionOnlyClientAsync("AdmUsr_AuthorityUnknown", Permissions.ManageRoles);
+        using var ownedClient = client;
+
+        var response = await client.GetAsync($"{AdminRoles}/{Guid.NewGuid()}");
+
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    // ── GET /api/admin/roles/users/by-username/{username} ─────────────────────
+
+    [Fact]
+    public async Task GetUserAuthorityByUsername_IsAllowed_ForAnAccountWithManageRoles()
+    {
+        var (client, _) = await PermissionOnlyClientAsync("AdmUsr_AuthorityByName", Permissions.ManageRoles);
+        using var ownedClient = client;
+        var targetId = await RegisterAsync("AdmUsr_AuthorityByNameTarget", "Curator");
+
+        // Lower case on purpose: a role manager types a name, not a normalised identifier.
+        var response = await client.GetAsync($"{AdminRoles}/by-username/admusr_authoritybynametarget");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK,
+            "the role page opens an account by username because the account list is admin.users");
+        var dto = await response.Content.ReadFromJsonAsync<AccountAuthorityDto>();
+        dto.Should().NotBeNull();
+        dto!.Id.Should().Be(targetId);
+        dto.Roles.Should().Contain("Curator");
+        dto.EffectivePermissions.Should().Contain(Permissions.ReviewSubmissions);
+    }
+
+    [Fact]
+    public async Task GetUserAuthorityByUsername_IsForbidden_ForAnAccountWithManageUsersOnly()
+    {
+        var (client, _) = await PermissionOnlyClientAsync("AdmUsr_AuthorityByNameUsers", Permissions.ManageUsers);
+        using var ownedClient = client;
+        await RegisterAsync("AdmUsr_AuthorityByNameUsersTarget");
+
+        var response = await client.GetAsync($"{AdminRoles}/by-username/AdmUsr_AuthorityByNameUsersTarget");
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden,
+            "opening an account's authority is role management, not account administration");
+    }
+
+    [Fact]
+    public async Task GetUserAuthorityByUsername_UnknownAccount_ReturnsNotFound()
+    {
+        var (client, _) = await PermissionOnlyClientAsync("AdmUsr_AuthorityByNameUnknown", Permissions.ManageRoles);
+        using var ownedClient = client;
+
+        var response = await client.GetAsync($"{AdminRoles}/by-username/AdmUsr_NoSuchAccount");
+
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task RoleMutation_WritesAuditRow()
+    {
+        var (client, actorId) = await PermissionOnlyClientAsync("AdmUsr_AuditRole", Permissions.ManageRoles);
+        using var ownedClient = client;
+        var targetId = await RegisterAsync("AdmUsr_AuditRoleTarget");
+
+        var response = await client.PostAsJsonAsync($"{AdminRoles}/{targetId}/roles",
+            new AssignRoleRequest("GameMaster"));
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var audit = await AuditEntriesAsync("assign_role", targetId);
+        audit.Should().ContainSingle();
+        audit[0].ActorAccountId.Should().Be(actorId);
+        audit[0].ActorUsername.Should().Be("AdmUsr_AuditRole");
+        audit[0].Details.Should().Be("GameMaster");
+    }
+
+    // ── DELETE /api/admin/roles/users/{id}/roles/{role} ──────────────────────
 
     [Fact]
     public async Task RevokeRole_UnknownAccount_ReturnsNotFound()
     {
         using var client = await AdminClientAsync("AdmUsr_RevokeNoAccount");
 
-        var response = await client.DeleteAsync($"{AdminUsers}/{Guid.NewGuid()}/roles/Curator");
+        var response = await client.DeleteAsync($"{AdminRoles}/{Guid.NewGuid()}/roles/Curator");
 
         response.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
@@ -472,7 +671,7 @@ public class AdminUserManagementEndpointTests(WebAppFactory factory)
         var accountId = await RegisterAsync("AdmUsr_RevokeMissing");
         using var client = await AdminClientAsync("AdmUsr_RevokeMissingAdmin");
 
-        var response = await client.DeleteAsync($"{AdminUsers}/{accountId}/roles/Developer");
+        var response = await client.DeleteAsync($"{AdminRoles}/{accountId}/roles/Developer");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         var body = await response.Content.ReadFromJsonAsync<AdminActionResponse>();
@@ -487,7 +686,7 @@ public class AdminUserManagementEndpointTests(WebAppFactory factory)
         var accountId = await RegisterAsync("AdmUsr_RevokeReal", "GameMaster");
         using var client = await AdminClientAsync("AdmUsr_RevokeRealAdmin");
 
-        var response = await client.DeleteAsync($"{AdminUsers}/{accountId}/roles/GameMaster");
+        var response = await client.DeleteAsync($"{AdminRoles}/{accountId}/roles/GameMaster");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         var body = await response.Content.ReadFromJsonAsync<AdminActionResponse>();
@@ -503,12 +702,12 @@ public class AdminUserManagementEndpointTests(WebAppFactory factory)
     public async Task RevokeRole_WithoutToken_ReturnsUnauthorized()
     {
         var response = await factory.CreateClient()
-            .DeleteAsync($"{AdminUsers}/{Guid.NewGuid()}/roles/Curator");
+            .DeleteAsync($"{AdminRoles}/{Guid.NewGuid()}/roles/Curator");
 
         response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
     }
 
-    // ── POST /api/admin/users/{id}/permissions ────────────────────────────────
+    // ── POST /api/admin/roles/users/{id}/permissions ─────────────────────────
 
     [Fact]
     public async Task GrantPermission_UnknownPermission_ReturnsBadRequest()
@@ -516,7 +715,7 @@ public class AdminUserManagementEndpointTests(WebAppFactory factory)
         var accountId = await RegisterAsync("AdmUsr_GrantBad");
         using var client = await AdminClientAsync("AdmUsr_GrantBadAdmin");
 
-        var response = await client.PostAsJsonAsync($"{AdminUsers}/{accountId}/permissions",
+        var response = await client.PostAsJsonAsync($"{AdminRoles}/{accountId}/permissions",
             new GrantPermissionRequest("world.nuke"));
 
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
@@ -530,7 +729,7 @@ public class AdminUserManagementEndpointTests(WebAppFactory factory)
     {
         using var client = await AdminClientAsync("AdmUsr_GrantNoAccount");
 
-        var response = await client.PostAsJsonAsync($"{AdminUsers}/{Guid.NewGuid()}/permissions",
+        var response = await client.PostAsJsonAsync($"{AdminRoles}/{Guid.NewGuid()}/permissions",
             new GrantPermissionRequest("content.view"));
 
         response.StatusCode.Should().Be(HttpStatusCode.NotFound);
@@ -542,7 +741,7 @@ public class AdminUserManagementEndpointTests(WebAppFactory factory)
         var accountId = await RegisterAsync("AdmUsr_GrantNew");
         using var client = await AdminClientAsync("AdmUsr_GrantNewAdmin");
 
-        var response = await client.PostAsJsonAsync($"{AdminUsers}/{accountId}/permissions",
+        var response = await client.PostAsJsonAsync($"{AdminRoles}/{accountId}/permissions",
             new GrantPermissionRequest("content.review"));
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -562,10 +761,10 @@ public class AdminUserManagementEndpointTests(WebAppFactory factory)
     {
         var accountId = await RegisterAsync("AdmUsr_GrantAgain");
         using var client = await AdminClientAsync("AdmUsr_GrantAgainAdmin");
-        await client.PostAsJsonAsync($"{AdminUsers}/{accountId}/permissions",
+        await client.PostAsJsonAsync($"{AdminRoles}/{accountId}/permissions",
             new GrantPermissionRequest("world.give"));
 
-        var second = await client.PostAsJsonAsync($"{AdminUsers}/{accountId}/permissions",
+        var second = await client.PostAsJsonAsync($"{AdminRoles}/{accountId}/permissions",
             new GrantPermissionRequest("world.give"));
 
         second.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -575,14 +774,110 @@ public class AdminUserManagementEndpointTests(WebAppFactory factory)
             "only the first grant is an auditable change");
     }
 
-    // ── DELETE /api/admin/users/{id}/permissions/{permission} ─────────────────
+    [Fact]
+    public async Task GrantPermission_RefusesSelfEscalation()
+    {
+        var (client, accountId) = await PermissionOnlyClientAsync("AdmUsr_SelfEscalation", Permissions.ManageRoles);
+        using var ownedClient = client;
+
+        var response = await client.PostAsJsonAsync($"{AdminRoles}/{accountId}/permissions",
+            new GrantPermissionRequest(Permissions.ManageUsers));
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden,
+            "even admin.roles must not be used to widen the caller's own authority");
+        (await PermissionsOfAsync("AdmUsr_SelfEscalation")).Should().NotContain(Permissions.ManageUsers);
+        (await AuditEntriesAsync("grant_permission", accountId)).Should().BeEmpty(
+            "a refused escalation is not an auditable change");
+    }
+
+    [Fact]
+    public async Task GrantPermission_RefusesSelfGrantOfDebugAccess()
+    {
+        var (client, accountId) = await PermissionOnlyClientAsync("AdmUsr_SelfDebug", Permissions.ManageRoles);
+        using var ownedClient = client;
+
+        var response = await client.PostAsJsonAsync($"{AdminRoles}/{accountId}/permissions",
+            new GrantPermissionRequest(Permissions.DebugAccess));
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden,
+            "admin.debug administers any account's characters, so granting it to oneself widens authority");
+        (await PermissionsOfAsync("AdmUsr_SelfDebug")).Should().NotContain(Permissions.DebugAccess);
+        (await AuditEntriesAsync("grant_permission", accountId)).Should().BeEmpty(
+            "a refused escalation is not an auditable change");
+    }
+
+    [Fact]
+    public async Task GrantPermission_DebugAccess_ToAnotherAccount_IsPermittedAndAudited()
+    {
+        var accountId = await RegisterAsync("AdmUsr_GrantDebugTarget");
+        var (client, _) = await PermissionOnlyClientAsync("AdmUsr_GrantDebugActor", Permissions.ManageRoles);
+        using var actor = client;
+
+        var response = await actor.PostAsJsonAsync($"{AdminRoles}/{accountId}/permissions",
+            new GrantPermissionRequest(Permissions.DebugAccess));
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK,
+            "the self-grant guard is not a ban on granting admin.debug to someone else");
+        var body = await response.Content.ReadFromJsonAsync<AdminActionResponse>();
+        body!.Message.Should().Be($"Permission '{Permissions.DebugAccess}' granted.");
+        (await PermissionsOfAsync("AdmUsr_GrantDebugTarget")).Should().Contain(Permissions.DebugAccess);
+
+        var audit = await AuditEntriesAsync("grant_permission", accountId);
+        audit.Should().ContainSingle();
+        audit[0].Details.Should().Be(Permissions.DebugAccess);
+    }
+
+    /// <summary>
+    /// Pins the classification change behind the self-grant refusal: <c>admin.debug</c> is authority-widening,
+    /// so moving it back to <see cref="Permissions.NonEscalating"/> has to delete this assertion — it cannot
+    /// happen as a quiet reclassification.
+    /// </summary>
+    [Fact]
+    public void Permissions_DebugAccess_IsAuthorityWidening()
+    {
+        Permissions.AuthorityWidening.Should().Contain(Permissions.DebugAccess,
+            "activating it grants administration over other accounts' character state");
+        Permissions.NonEscalating.Should().NotContain(Permissions.DebugAccess);
+    }
+
+    // ── Self-escalation guard policy ──────────────────────────────────────────
+
+    /// <summary>
+    /// Pins the guard's policy, not an endpoint: every declared permission is classified as either
+    /// authority-widening (blocked when self-granted) or non-escalating (safe to self-grant). A permission added to
+    /// <see cref="Permissions.All"/> without being classified fails this test, so the guard cannot silently drift
+    /// back into hand-picking a subset of the permissions that exist.
+    /// </summary>
+    [Fact]
+    public void Permissions_EveryDeclaredPermission_IsClassifiedForSelfGranting()
+    {
+        Permissions.AuthorityWidening.Should().Contain(
+            new[]
+            {
+                Permissions.ManageRoles,
+                Permissions.ManageUsers,
+                Permissions.BanPlayers,
+                Permissions.ViewPlayers,
+            },
+            "these four are the reviewed floor of the guard and may not be dropped");
+
+        Permissions.AuthorityWidening.Intersect(Permissions.NonEscalating, StringComparer.OrdinalIgnoreCase)
+            .Should().BeEmpty("a permission cannot be both blocked and safe to self-grant");
+
+        Permissions.AuthorityWidening
+            .Concat(Permissions.NonEscalating)
+            .Should().BeEquivalentTo(Permissions.All,
+                "the two sets must classify every permission, so that a newly declared one is a deliberate decision");
+    }
+
+    // ── DELETE /api/admin/roles/users/{id}/permissions/{permission} ───────────
 
     [Fact]
     public async Task RevokePermission_UnknownAccount_ReturnsNotFound()
     {
         using var client = await AdminClientAsync("AdmUsr_RevokePermNoAccount");
 
-        var response = await client.DeleteAsync($"{AdminUsers}/{Guid.NewGuid()}/permissions/content.view");
+        var response = await client.DeleteAsync($"{AdminRoles}/{Guid.NewGuid()}/permissions/content.view");
 
         response.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
@@ -593,7 +888,7 @@ public class AdminUserManagementEndpointTests(WebAppFactory factory)
         var accountId = await RegisterAsync("AdmUsr_RevokePermMissing");
         using var client = await AdminClientAsync("AdmUsr_RevokePermMissingAdmin");
 
-        var response = await client.DeleteAsync($"{AdminUsers}/{accountId}/permissions/content.view");
+        var response = await client.DeleteAsync($"{AdminRoles}/{accountId}/permissions/content.view");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         var body = await response.Content.ReadFromJsonAsync<AdminActionResponse>();
@@ -606,10 +901,10 @@ public class AdminUserManagementEndpointTests(WebAppFactory factory)
     {
         var accountId = await RegisterAsync("AdmUsr_RevokePermReal");
         using var client = await AdminClientAsync("AdmUsr_RevokePermRealAdmin");
-        await client.PostAsJsonAsync($"{AdminUsers}/{accountId}/permissions",
+        await client.PostAsJsonAsync($"{AdminRoles}/{accountId}/permissions",
             new GrantPermissionRequest("players.suspend"));
 
-        var response = await client.DeleteAsync($"{AdminUsers}/{accountId}/permissions/players.suspend");
+        var response = await client.DeleteAsync($"{AdminRoles}/{accountId}/permissions/players.suspend");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         var body = await response.Content.ReadFromJsonAsync<AdminActionResponse>();

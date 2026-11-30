@@ -9,7 +9,8 @@ export interface DungeonRoom {
 	label: string;
 	isCurrent: boolean;
 	isCleared: boolean;
-	isAdjacent: boolean;
+	/** Whether the server says travel can reach this room from where the character stands. */
+	isReachable: boolean;
 }
 
 /** A dungeon is a zone whose type says so; the floor map alone cannot tell you that. */
@@ -20,12 +21,13 @@ export function isDungeonZone(zoneType: string | null | undefined): boolean {
 /**
  * The rooms of the current floor: every visible location node, with the current one and the ones
  * this run has already cleared marked. Hidden nodes are left out — the server filtered them already,
- * but a stale map can still carry one.
+ * but a stale map can still carry one. `isReachable` is the server's travel answer for the room, not
+ * an edge count: a room further down the corridor is walkable in one request.
  */
 export function dungeonRooms(
 	map: MapGraph | null,
 	currentNodeId: string | null,
-	adjacentNodeIds: readonly string[],
+	reachableNodeIds: readonly string[],
 	clearedSlugs: readonly string[]
 ): DungeonRoom[] {
 	if (!map) return [];
@@ -39,7 +41,7 @@ export function dungeonRooms(
 			label: node.displayName,
 			isCurrent: node.id === currentNodeId,
 			isCleared: node.refId ? clearedSlugs.includes(node.refId) : false,
-			isAdjacent: adjacentNodeIds.includes(node.id)
+			isReachable: reachableNodeIds.includes(node.id)
 		}));
 }
 

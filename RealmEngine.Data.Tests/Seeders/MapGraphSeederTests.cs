@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using RealmEngine.Data.Entities;
 using RealmEngine.Data.Persistence;
 using RealmEngine.Data.Seeders;
 using RealmEngine.Data.Validation;
@@ -6,6 +7,16 @@ using RealmEngine.Shared.Models;
 
 namespace RealmEngine.Data.Tests.Seeders;
 
+/// <summary>
+/// Pins the map graph to the tables it is derived from.
+/// </summary>
+/// <remarks>
+/// These tests exist because the graph used to be authored row by row, and an authored graph can disagree with the
+/// world (a seeded location with no node, a node with no way out, an arrival node duplicating the place it names).
+/// Every node and every edge now comes from a <see cref="ZoneLocation"/>, a <see cref="ZoneLocationConnection"/> row or
+/// a zone's region, so the assertions here are relations to those rows rather than to a fixed drawing: a node or an
+/// edge a future author adds to the seeder has no row behind it and fails.
+/// </remarks>
 [Trait("Category", "Seeder")]
 public class MapGraphSeederTests
 {
@@ -14,486 +25,567 @@ public class MapGraphSeederTests
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
             .Options);
 
-    [Fact]
-    public async Task SeedAsync_SeedsCompleteValidGraph()
+    /// <summary>Seeds the content tables the map graph is derived from, then the graph, and returns the context.</summary>
+    private static async Task<ContentDbContext> SeedAsync()
     {
-        await using var db = CreateDbContext();
-
+        var db = CreateDbContext();
+        await ZoneLocationsSeeder.SeedAsync(db);
+        await ZoneLocationsConnectionSeeder.SeedAsync(db);
         await MapGraphSeeder.SeedAsync(db);
+        return db;
+    }
 
-        var maps = await db.Maps
-            .Include(m => m.Nodes)
-            .Include(m => m.Edges)
+    private static async Task<List<Map>> LoadMapsAsync(ContentDbContext db) =>
+        await db.Maps
+            .Include(map => map.Nodes)
+            .Include(map => map.Edges)
             .AsNoTracking()
             .ToListAsync();
 
-        maps.Should().HaveCount(23);
-        maps.SelectMany(m => m.Nodes).Should().HaveCount(148);
-        maps.SelectMany(m => m.Edges).Should().HaveCount(332);
+    [Fact]
+    public async Task SeedAsync_DerivesNodeAndEdgeCountsFromTheSeededRows()
+    {
+        await using var db = await SeedAsync();
+
+        var locations = await db.ZoneLocations.AsNoTracking().Where(location => location.IsActive).ToListAsync();
+        var rows = await db.ZoneLocationConnections.AsNoTracking().Where(row => row.IsTraversable).ToListAsync();
+        var maps = await LoadMapsAsync(db);
+
+        var zones = locations.Select(location => location.ZoneId).Distinct(StringComparer.Ordinal).ToList();
+        var markers = maps
+            .Where(map => map.MapType == MapType.Region)
+            .SelectMany(map => map.Nodes)
+            .Count(node => node.NodeType == MapNodeType.Zone);
+        var regionNodes = maps
+            .Where(map => map.MapType == MapType.Region)
+            .SelectMany(map => map.Nodes)
+            .Count(node => node.NodeType == MapNodeType.EntryPoint);
+        var doors = maps.SelectMany(map => map.Nodes).Count(node => node is { NodeType: MapNodeType.ZoneExit or MapNodeType.RegionExit });
+        var locationNodes = maps.SelectMany(map => map.Nodes).Count(node => node.NodeType == MapNodeType.Location);
+
+        // Row-derived: one node per active location, one marker per zone that has locations (except the dev sandbox,
+        // which is entered by command and has no marker), and one region node per region catalogue entry.
+        locationNodes.Should().Be(locations.Count);
+        (await db.Maps.CountAsync(map => map.MapType == MapType.Region)).Should().Be(4);
+        regionNodes.Should().Be(4);
+        markers.Should().Be(zones.Count - 1, "every zone with locations gets a marker except the dev-only sandbox");
+
+        // Doors are derived too: one per zone from `Zone.RegionId`, plus one per destination the rows name. Measured
+        // on the seeded content: 19 home doors + 6 cross-region zone doors + 26 zone-to-zone doors + the 6 region
+        // borders those cross-region rows put on the region boards = 57.
+        doors.Should().Be(zones.Count + 38);
+
+        maps.SelectMany(map => map.Nodes).Should().HaveCount(
+            locations.Count + 4 + markers + doors,
+            "nodes = one per active location + one per region + one marker per zone + one door per derived destination");
+
+        // Edges: one per traversable row on the zone board it leaves, plus the home-region door a zone with no row
+        // home still needs, plus the region boards' marker chain and the borders the cross-region rows declare.
+        // Measured on the seeded content: 134 row edges + 36 region-board chain edges (varenmark 12 + greymoor 8 +
+        // saltcliff 8 + cinderplain 8) + 12 region-border edges (6 cross-region rows, two directions each) + 16
+        // rowless home doors = 198.
+        var edges = maps.SelectMany(map => map.Edges).Count();
+        edges.Should().BeGreaterThanOrEqualTo(rows.Count);
+        edges.Should().Be(198,
+            "measured on the seeded content: 134 row edges + 36 region-board marker edges + 12 region-border edges " +
+            "+ 16 rowless home doors");
+    }
+
+    [Fact]
+    public async Task SeedAsync_HasNoArrivalNodeAndOnlyRowBackedNodes()
+    {
+        await using var db = await SeedAsync();
+
+        var locations = await db.ZoneLocations.AsNoTracking().Where(location => location.IsActive).ToListAsync();
+        var rows = await db.ZoneLocationConnections.AsNoTracking().Where(row => row.IsTraversable).ToListAsync();
+        var maps = await LoadMapsAsync(db);
+
+        var locationSlugs = locations.Select(location => location.Slug).ToHashSet(StringComparer.Ordinal);
+        var zoneOfLocation = locations.ToDictionary(location => location.Slug, location => location.ZoneId, StringComparer.Ordinal);
+
+        maps.SelectMany(map => map.Nodes)
+            .Should().NotContain(
+                node => node.Id.EndsWith(":entry", StringComparison.Ordinal),
+                "an arrival node duplicates the place it names; the arrival location's own node is the board's entry now");
 
         foreach (var map in maps)
         {
-            map.EntryNodeId.Should().NotBeNullOrWhiteSpace();
-            map.Nodes.Should().Contain(n => n.Id == map.EntryNodeId);
-            map.Nodes.Should().OnlyContain(n => n.MapId == map.Id);
-            map.Edges.Should().OnlyContain(e => e.MapId == map.Id);
+            foreach (var node in map.Nodes)
+            {
+                switch (node.NodeType)
+                {
+                    case MapNodeType.Location:
+                        node.RefId.Should().NotBeNull();
+                        locationSlugs.Should().Contain(node.RefId!);
+                        node.Id.Should().Be(
+                            $"zone:{map.OwnerId}:location:{node.RefId}",
+                            "a location node keeps the zone:<zone>:location:<slug> shape");
+                        zoneOfLocation[node.RefId!].Should().Be(map.OwnerId, "a location node belongs to its own zone's map");
+                        break;
 
-            var result = MapGraphValidator.Validate(ToGraph(map));
-            result.IsValid.Should().BeTrue(
-                $"{map.Id} should be structurally valid: " +
-                string.Join("; ", result.Issues.Select(i => $"{i.Severity} {i.Code}: {i.Message}")));
+                    case MapNodeType.Zone:
+                        map.MapType.Should().Be(MapType.Region, "a zone node is a marker on a region board");
+                        zoneOfLocation.Values.Should().Contain(node.RefId!);
+                        node.TargetMapId.Should().Be($"zone:{node.RefId}");
+                        break;
+
+                    case MapNodeType.EntryPoint:
+                        map.MapType.Should().Be(MapType.Region);
+                        node.Id.Should().Be($"region:{map.OwnerId}");
+                        break;
+
+                    case MapNodeType.ZoneExit:
+                        map.MapType.Should().Be(MapType.Zone);
+                        node.Id.Should().Be($"zone:{map.OwnerId}:exit:zone:{node.RefId}");
+                        node.TargetMapId.Should().Be($"zone:{node.RefId}");
+                        node.TargetNodeId.Should().NotBeNullOrWhiteSpace("travel loads the node an exit names");
+                        rows.Should().Contain(row => row.ToZoneId == node.RefId,
+                            $"'{node.Id}' exists because a connection row leaves for zone '{node.RefId}'");
+                        break;
+
+                    case MapNodeType.RegionExit when map.MapType == MapType.Region:
+                        node.Id.Should().Be($"region:{map.OwnerId}:exit:{node.RefId}");
+                        node.TargetMapId.Should().Be($"region:{node.RefId}");
+                        node.TargetNodeId.Should().Be($"region:{node.RefId}");
+                        rows.Should().Contain(
+                            row => row.ToRegionId == node.RefId,
+                            $"'{node.Id}' is a region border a connection row declares");
+                        break;
+
+                    case MapNodeType.RegionExit:
+                        map.MapType.Should().Be(MapType.Zone);
+                        node.Id.Should().Be($"zone:{map.OwnerId}:exit:region:{node.RefId}");
+                        node.TargetMapId.Should().Be($"region:{node.RefId}");
+                        node.TargetNodeId.Should().Be($"region:{node.RefId}");
+                        break;
+
+                    default:
+                        node.NodeType.Should().BeOneOf(
+                            [MapNodeType.EntryPoint, MapNodeType.Zone, MapNodeType.Location, MapNodeType.ZoneExit, MapNodeType.RegionExit],
+                            "the derivation emits no other node kind");
+                        break;
+                }
+            }
         }
+    }
+
+    [Fact]
+    public async Task SeedAsync_EveryEdgeIsJustifiedByARowOrTheDerivationRules()
+    {
+        await using var db = await SeedAsync();
+
+        var locations = await db.ZoneLocations.AsNoTracking().Where(location => location.IsActive).ToListAsync();
+        var rows = await db.ZoneLocationConnections.AsNoTracking().Where(row => row.IsTraversable).ToListAsync();
+        var maps = await LoadMapsAsync(db);
+
+        var zoneOfLocation = locations.ToDictionary(location => location.Slug, location => location.ZoneId, StringComparer.Ordinal);
+        var rowEdges = rows.Select(row =>
+        {
+            var zoneId = zoneOfLocation[row.FromLocationSlug];
+            var to = row.ToLocationSlug is { Length: > 0 } slug
+                ? $"zone:{zoneId}:location:{slug}"
+                : row.ToZoneId is { Length: > 0 } toZoneId
+                    ? $"zone:{zoneId}:exit:zone:{toZoneId}"
+                    : $"zone:{zoneId}:exit:region:{row.ToRegionId}";
+
+            return $"zone:{zoneId}|zone:{zoneId}:location:{row.FromLocationSlug}|{to}";
+        }).ToHashSet(StringComparer.Ordinal);
+
+        // The region each zone's marker sits on: `Zone.RegionId` as the region boards show it. The dev sandbox has no
+        // marker, and it has no cross-region row either, so its absence is not a hole here.
+        var zoneRegion = maps
+            .Where(map => map.MapType == MapType.Region)
+            .SelectMany(map => map.Nodes
+                .Where(node => node.NodeType == MapNodeType.Zone)
+                .Select(node => (ZoneId: node.RefId!, map.OwnerId)))
+            .ToDictionary(entry => entry.ZoneId, entry => entry.OwnerId, StringComparer.Ordinal);
+
+        // A region board's marker chain is entry → first marker → … in SortOrder, walked both ways.
+        var chainEdges = new HashSet<(string MapId, string From, string To)>();
+        foreach (var region in maps.Where(map => map.MapType == MapType.Region))
+        {
+            var path = new List<string> { region.EntryNodeId! };
+            path.AddRange(region.Nodes
+                .Where(node => node.NodeType == MapNodeType.Zone)
+                .OrderBy(node => node.SortOrder)
+                .Select(node => node.Id));
+
+            for (var index = 0; index < path.Count - 1; index++)
+            {
+                chainEdges.Add((region.Id, path[index], path[index + 1]));
+                chainEdges.Add((region.Id, path[index + 1], path[index]));
+            }
+        }
+
+        // A border the rows declare puts an entry↔portal pair on the source region's board, in both directions.
+        var borderEdges = new HashSet<(string MapId, string From, string To)>();
+        foreach (var row in rows.Where(row => row.ToRegionId is { Length: > 0 }))
+        {
+            if (!zoneRegion.TryGetValue(zoneOfLocation[row.FromLocationSlug], out var sourceRegion)) continue;
+            if (string.Equals(row.ToRegionId, sourceRegion, StringComparison.Ordinal)) continue;
+
+            var regionMapId = $"region:{sourceRegion}";
+            var regionNodeId = $"region:{sourceRegion}";
+            var portalId = $"region:{sourceRegion}:exit:{row.ToRegionId}";
+            borderEdges.Add((regionMapId, regionNodeId, portalId));
+            borderEdges.Add((regionMapId, portalId, regionNodeId));
+        }
+
+        // A zone with no row leading to its own region still needs its way home; the entry location takes that road.
+        // The derivation only ever adds that edge for the zone's own-region door, so "entry → RegionExit with no row
+        // from this zone to that region" is exact — including the marker-less dev sandbox.
+        var zoneRegionsWithARow = rows
+            .Where(row => row.ToRegionId is { Length: > 0 })
+            .Select(row => (Zone: zoneOfLocation[row.FromLocationSlug], Region: row.ToRegionId!))
+            .ToHashSet();
+
+        var rowlessHomeEdges = maps
+            .Where(map => map.MapType == MapType.Zone)
+            .SelectMany(map => map.Nodes
+                .Where(node => node.NodeType == MapNodeType.RegionExit)
+                .Where(node => !zoneRegionsWithARow.Contains((map.OwnerId, node.RefId!)))
+                .Select(node => (MapId: map.Id, From: map.EntryNodeId!, node.Id)))
+            .ToHashSet();
+
+        var unjustified = new List<string>();
+
+        foreach (var map in maps)
+        {
+            foreach (var edge in map.Edges)
+            {
+                if (map.MapType == MapType.Zone && rowEdges.Contains($"{map.Id}|{edge.FromNodeId}|{edge.ToNodeId}"))
+                    continue;
+
+                if (chainEdges.Contains((map.Id, edge.FromNodeId, edge.ToNodeId)))
+                    continue;
+
+                if (borderEdges.Contains((map.Id, edge.FromNodeId, edge.ToNodeId)))
+                    continue;
+
+                if (rowlessHomeEdges.Contains((map.Id, edge.FromNodeId, edge.ToNodeId)))
+                    continue;
+
+                unjustified.Add($"{map.Id} → {edge.FromNodeId} → {edge.ToNodeId}");
+            }
+        }
+
+        unjustified.Should().BeEmpty("an edge no row justifies is a road the world does not have");
+    }
+
+    [Fact]
+    public async Task SeedAsync_EveryDoorLandsOnANodeAnyCharacterMayStandOn()
+    {
+        // The failure this pins: with the tutorial camp first in PickArrival, the camp became every Crestfall door's
+        // landing node, and TravelToNodeHubCommand refuses a hidden destination without its unlock — so the starter
+        // town was one-way. A door has to name a node a character with no unlocks can enter.
+        await using var db = await SeedAsync();
+
+        var maps = await LoadMapsAsync(db);
+        var mapsById = maps.ToDictionary(map => map.Id, StringComparer.Ordinal);
+        var failures = new List<string>();
+
+        foreach (var map in maps)
+        {
+            foreach (var door in map.Nodes.Where(node => node.NodeType is MapNodeType.ZoneExit or MapNodeType.RegionExit))
+            {
+                if (door.TargetMapId is not { Length: > 0 } targetMapId)
+                {
+                    failures.Add($"{door.Id} names no target map");
+                    continue;
+                }
+
+                if (!mapsById.TryGetValue(targetMapId, out var targetMap))
+                {
+                    failures.Add($"{door.Id} targets map '{targetMapId}', which does not exist");
+                    continue;
+                }
+
+                var targetNodeId = string.IsNullOrWhiteSpace(door.TargetNodeId)
+                    ? targetMap.EntryNodeId
+                    : door.TargetNodeId;
+
+                var target = targetMap.Nodes.FirstOrDefault(node =>
+                    string.Equals(node.Id, targetNodeId, StringComparison.OrdinalIgnoreCase));
+
+                if (target is null)
+                {
+                    failures.Add($"{door.Id} targets node '{targetNodeId}' on '{targetMapId}', which does not exist");
+                    continue;
+                }
+
+                if (target.IsHidden)
+                    failures.Add($"{door.Id} lands on hidden node '{target.Id}'");
+            }
+
+            if (map.MapType != MapType.Zone) continue;
+
+            // A board entry may be hidden (the tutorial camp is): a character is placed there, never walks in. The
+            // doors that walk in are the nodes checked above, and those must be visible.
+            var entry = map.Nodes.FirstOrDefault(node =>
+                string.Equals(node.Id, map.EntryNodeId, StringComparison.OrdinalIgnoreCase));
+
+            if (entry is null)
+                failures.Add($"{map.Id} has no entry node");
+        }
+
+        failures.Should().BeEmpty(
+            "a door lands where a character must be able to stand: a hidden target without an unlock is a wall, " +
+            $"not a door ({string.Join(", ", failures)})");
+
+        // The specific regression: every crestfall door lands on the square, and the camp keeps its one-way road out.
+        maps.SelectMany(map => map.Nodes)
+            .Where(node => node.NodeType == MapNodeType.ZoneExit && node.RefId == "crestfall")
+            .Should().NotBeEmpty()
+            .And.OnlyContain(node => node.TargetNodeId == "zone:crestfall:location:crestfall-square");
+
+        maps.Single(map => map.Id == "zone:crestfall").Edges.Should().Contain(
+            edge => edge.FromNodeId == "zone:crestfall:location:first-light-camp"
+                && edge.ToNodeId == "zone:crestfall:location:crestfall-square",
+            "the tutorial character staged on the hidden camp still needs the road into town");
+    }
+
+    [Fact]
+    public async Task SeedAsync_EveryNonHiddenLocationNodeHasAnOutboundEdge()
+    {
+        // The Droveway was the dead end this rule was written for: its Drove Road had no row leaving it, so a
+        // character who walked onto it could not walk off. The fix is the row, not a suppressed check.
+        await using var db = await SeedAsync();
+
+        var maps = await LoadMapsAsync(db);
+        var deadEnds = new List<string>();
+
+        foreach (var map in maps.Where(map => map.MapType == MapType.Zone))
+        {
+            foreach (var node in map.Nodes.Where(node => node.NodeType == MapNodeType.Location && !node.IsHidden))
+            {
+                if (!map.Edges.Any(edge => edge.FromNodeId == node.Id))
+                    deadEnds.Add($"{map.Id} → {node.Id}");
+            }
+        }
+
+        deadEnds.Should().BeEmpty("every location a player can stand on has a way out of it");
+
+        var droveway = maps.Single(map => map.Id == "zone:the-droveway");
+        droveway.Edges.Should().Contain(
+            edge => edge.FromNodeId == "zone:the-droveway:location:drove-road",
+            "the old cattle track leaves the Droveway; the row is the fix for the dead end");
+    }
+
+    [Fact]
+    public async Task SeedAsync_EveryVisibleLocationIsWalkableFromTheBoardsEntry()
+    {
+        await using var db = await SeedAsync();
+
+        var maps = await LoadMapsAsync(db);
+
+        var unreachable = new List<string>();
+
+        foreach (var map in maps.Where(map => map.MapType == MapType.Zone))
+        {
+            var reachable = WalkVisibleGraphFromEntry(map);
+
+            unreachable.AddRange(map.Nodes
+                .Where(node => node.NodeType == MapNodeType.Location && !node.IsHidden)
+                .Where(node => !reachable.Contains(node.Id))
+                .OrderBy(node => node.Id, StringComparer.Ordinal)
+                .Select(node => $"{map.Id} → {node.Id}"));
+        }
+
+        unreachable.Should().BeEmpty(
+            "a visible location the entrance cannot walk to is content no player can enter; hiding a location must " +
+            $"never cut the map in two: {string.Join(", ", unreachable)}");
+    }
+
+    [Fact]
+    public async Task SeedAsync_EveryZoneBoardHasADoorHomeAndEveryRegionBoardReachesItsMarkers()
+    {
+        await using var db = await SeedAsync();
+
+        var maps = await LoadMapsAsync(db);
+        var zones = maps.Where(map => map.MapType == MapType.Zone).ToList();
+
+        zones.Should().HaveCount(19);
+
+        foreach (var zone in zones)
+        {
+            zone.Edges.Should().Contain(
+                edge => edge.FromNodeId == zone.EntryNodeId,
+                $"'{zone.Id}' must be walkable from where a character arrives");
+
+            zone.Nodes.Should().Contain(
+                node => node.NodeType == MapNodeType.RegionExit && !string.IsNullOrWhiteSpace(node.TargetMapId),
+                $"'{zone.Id}' needs its own-region door: a zone with no exit strands whoever arrives in it");
+        }
+
+        // A marker carries a target map, so travelling onto it enters that zone: the walk below never expands one.
+        // What a region board has to guarantee is that a character arriving on it is standing beside a way in, and
+        // that every zone is reachable by walking somewhere — through a zone-to-zone door where the board's own
+        // markers are beyond one hop.
+        foreach (var region in maps.Where(map => map.MapType == MapType.Region))
+        {
+            var reachable = WalkVisibleGraphFromEntry(region);
+
+            var markerIds = region.Nodes
+                .Where(node => node.NodeType == MapNodeType.Zone)
+                .Select(node => node.Id)
+                .ToList();
+
+            reachable.Intersect(markerIds, StringComparer.Ordinal).Should().NotBeEmpty(
+                $"a region board where the entrance is beside no zone marker is a board with nothing to enter");
+        }
+
+        var targetedMaps = maps
+            .SelectMany(map => map.Nodes.Where(node => node.NodeType is MapNodeType.ZoneExit or MapNodeType.RegionExit))
+            .Select(node => node.TargetMapId!)
+            .ToHashSet(StringComparer.Ordinal);
+
+        var unenterable = maps
+            .Where(map => map.MapType == MapType.Zone && map.Id != "zone:playground")
+            .Where(map => !targetedMaps.Contains(map.Id))
+            .Select(map => map.Id)
+            .ToList();
+
+        unenterable.Should().BeEmpty("every live zone needs a door on another map that leads into it");
+    }
+
+    [Fact]
+    public async Task SeedAsync_InheritsHiddennessFromTheLocationTrait()
+    {
+        await using var db = await SeedAsync();
+
+        var locations = await db.ZoneLocations.AsNoTracking().Where(location => location.IsActive).ToListAsync();
+        var maps = await LoadMapsAsync(db);
+
+        var hiddenSlugs = locations
+            .Where(location => location.Traits.IsHidden == true)
+            .Select(location => location.Slug)
+            .ToHashSet(StringComparer.Ordinal);
+
+        var locationNodes = maps
+            .Where(map => map.MapType == MapType.Zone)
+            .SelectMany(map => map.Nodes)
+            .Where(node => node.NodeType == MapNodeType.Location)
+            .ToList();
+
+        locationNodes.Where(node => node.IsHidden).Select(node => node.RefId!)
+            .Should().BeEquivalentTo(hiddenSlugs, "a node is hidden exactly when its location is");
+
+        // The tutorial camp is hidden for that reason alone — not because a seeder-side list says so.
+        locationNodes.Single(node => node.RefId == "first-light-camp").IsHidden.Should().BeTrue();
+        locationNodes.Single(node => node.RefId == "crestfall-square").IsHidden.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task SeedAsync_LeavesTheDevSandboxUnreachableByWalking()
+    {
+        // Invariant: a dev zone is reached by command. It keeps its locations and its door home (a character
+        // teleported into it must be able to leave), but nothing on any other board points at it.
+        await using var db = await SeedAsync();
+
+        var maps = await LoadMapsAsync(db);
+
+        maps.SelectMany(map => map.Nodes)
+            .Should().NotContain(
+                node => node.TargetMapId == "zone:playground",
+                "no node may lead into the sandbox: it is entered by command");
+
+        var playground = maps.Single(map => map.Id == "zone:playground");
+        playground.Nodes.Should().Contain(node => node.NodeType == MapNodeType.RegionExit);
     }
 
     [Fact]
     public async Task SeedAsync_IsIdempotent()
     {
-        await using var db = CreateDbContext();
+        await using var db = await SeedAsync();
+
+        var mapsBefore = await LoadMapsAsync(db);
+        var nodesBefore = mapsBefore.Sum(map => map.Nodes.Count);
+        var edgesBefore = mapsBefore.Sum(map => map.Edges.Count);
 
         await MapGraphSeeder.SeedAsync(db);
-        await MapGraphSeeder.SeedAsync(db);
 
-        (await db.Maps.CountAsync()).Should().Be(23);
-        (await db.MapNodes.CountAsync()).Should().Be(148);
-        (await db.MapEdges.CountAsync()).Should().Be(332);
+        var mapsAfter = await LoadMapsAsync(db);
+
+        mapsAfter.Should().HaveCount(mapsBefore.Count);
+        mapsAfter.Sum(map => map.Nodes.Count).Should().Be(nodesBefore);
+        mapsAfter.Sum(map => map.Edges.Count).Should().Be(edgesBefore);
     }
 
     [Fact]
-    public async Task SeedAsync_EveryVisibleZoneLocationIsWalkableFromArrival()
+    public async Task SeedAsync_ProducesAWorldThatValidates()
     {
-        await using var db = CreateDbContext();
+        await using var db = await SeedAsync();
 
-        await MapGraphSeeder.SeedAsync(db);
-
-        var maps = await db.Maps
-            .Include(m => m.Nodes)
-            .Include(m => m.Edges)
-            .AsNoTracking()
-            .Where(m => m.MapType == MapType.Zone)
-            .ToListAsync();
-
-        maps.Should().HaveCount(19, "the seeder authors 19 zone maps and every one of them has to be walkable");
-
-        var unreachable = new List<string>();
-
-        foreach (var map in maps)
-        {
-            var reachable = WalkVisibleGraphFromArrival(map);
-
-            unreachable.AddRange(map.Nodes
-                .Where(n => n.NodeType == MapNodeType.Location && !n.IsHidden)
-                .Where(n => !reachable.Contains(n.Id))
-                .OrderBy(n => n.Id, StringComparer.Ordinal)
-                .Select(n => $"{map.Id} → {n.Id}"));
-        }
-
-        unreachable.Should().BeEmpty(
-            "a visible location that Arrival cannot walk to is content no player can enter, and hiding a " +
-            $"location must never cut the map in two; unreachable: {string.Join(", ", unreachable)}");
-    }
-
-    [Fact]
-    public async Task SeedAsync_EveryRegionEntryWalksToAZoneMarker()
-    {
-        // A character only ever stands on a region board at its Arrival node, and travel refuses a node that is not
-        // adjacent to the one they are standing on. Saltcliff's and Cinderplain's Arrival each carried one authored
-        // edge, to the Greymoor portal, and a node with a TargetMapId loads that map instead of letting the character
-        // pass over it — so every zone marker on both boards sat two hops away behind a map change and no zone on
-        // either board could be entered on foot. Greymoor and Varenmark have always had the hop; this pins the shape
-        // for all four boards rather than trusting that the next one is authored like the last.
-        await using var db = CreateDbContext();
-
-        await MapGraphSeeder.SeedAsync(db);
-
-        var regions = await db.Maps
-            .Include(m => m.Nodes)
-            .Include(m => m.Edges)
-            .AsNoTracking()
-            .Where(m => m.MapType == MapType.Region)
-            .ToListAsync();
-
-        regions.Should().HaveCount(4, "the seeder authors four region boards");
-
-        var withoutAZone = new List<string>();
-
-        foreach (var region in regions)
-        {
-            var reachable = WalkVisibleGraphFromArrival(region);
-
-            if (!region.Nodes.Any(n => n.NodeType == MapNodeType.Zone && reachable.Contains(n.Id)))
-                withoutAZone.Add(region.Id);
-        }
-
-        withoutAZone.Should().BeEmpty(
-            "Arrival can only travel to a node beside it, so a board whose Arrival reaches no zone marker has no " +
-            $"zone a character on it can enter; boards with no marker in reach: {string.Join(", ", withoutAZone)}");
-    }
-
-    [Fact]
-    public async Task SeedAsync_EveryZoneExitIsWalkableFromArrivalOrWaitsBehindItsNamedDiscovery()
-    {
-        // The two reachability tests above pin locations and zones; neither pins a door. A ZoneExit is only usable
-        // if a character standing at the map's Arrival can walk to it: travel only changes maps when the selected
-        // node carries a TargetMapId, so an exit authored on a node no walk reaches is a door nobody can open.
-        // map_unreachable cannot see that — it only asks whether some node on another map names the zone as its
-        // target — so a door parked off the walkable graph keeps every gate green. Authored doors behind a hidden
-        // location are legitimate (Ashlen Wood's northern track is on the Strangled Oak, the Droveway's mirror hop
-        // is on the Sunken Fields), so each one has to be named with the discovery that opens it rather than
-        // passing because the walk never looked.
-        //
-        // Every map is read, not only MapType.Zone. A ZoneExit authored on a region board is a usable door:
-        // travel only changes maps on a node carrying a TargetMapId, and the walk stops expanding at exactly those
-        // nodes, so "can a character at Arrival stand on this door?" is the same question on a board as on a zone
-        // map. Filtering to zone maps would leave a board door uncounted and unwalked, which is a green pin over
-        // content nobody can use.
-        await using var db = CreateDbContext();
-
-        await MapGraphSeeder.SeedAsync(db);
-
-        var maps = await db.Maps
-            .Include(m => m.Nodes)
-            .Include(m => m.Edges)
-            .AsNoTracking()
-            .ToListAsync();
-
-        var doors = maps
-            .SelectMany(map => map.Nodes
-                .Where(node => node.NodeType == MapNodeType.ZoneExit)
-                .Select(node => (Map: map, Door: node)))
-            .ToList();
-
-        doors.Should().HaveCount(23, "the seeder authors 23 ZoneExit nodes, all of them on zone maps today, so this " +
-            "list is 23 doors over every map in the graph; a door added or removed moves the number, and a new " +
-            "door on a region board is counted and walked here like any other");
-        doors.Should().OnlyContain(
-            entry => !entry.Door.IsHidden,
-            "a hidden exit is not drawn on the map and this walk never enters a hidden node, so hiding a door takes " +
-            "it out of reach while the walk still reports the map as walkable; if a hidden door is ever wanted, " +
-            "the walk and the named-discovery list both have to learn about it first");
-
-        var unreachable = new List<string>();
-
-        foreach (var (map, door) in doors)
-        {
-            if (WalkVisibleGraphFromArrival(map).Contains(door.Id)) continue;
-            if (ZoneExitsWaitingBehindADiscovery.ContainsKey(door.Id)) continue;
-
-            unreachable.Add($"{map.Id} → {door.Id}");
-        }
-
-        unreachable.Should().BeEmpty(
-            "an exit Arrival cannot walk to is a door no player can use, and no validator rule reports it: " +
-            $"unreachable exits: {string.Join(", ", unreachable)}. Move the exit's origin edge onto a visible " +
-            "location, or add the exit to ZoneExitsWaitingBehindADiscovery with the hidden location that opens it");
-
-        // The named gates have to be true: each one sufficient on its own, each one necessary.
-        foreach (var (doorId, gateId) in ZoneExitsWaitingBehindADiscovery)
-        {
-            var (map, _) = doors.Single(entry => entry.Door.Id == doorId);
-
-            var gate = map.Nodes.SingleOrDefault(node => node.Id == gateId);
-            gate.Should().NotBeNull($"{doorId} names {gateId} as the discovery that opens it, so it has to exist");
-            gate!.NodeType.Should().Be(MapNodeType.Location, "only a hidden location can be discovered and unlocked");
-            gate.IsHidden.Should().BeTrue($"a visible node is not a discovery, so {gateId} would not gate anything");
-            gate.UnlockType.Should().NotBeNullOrWhiteSpace(
-                $"nothing can ever unlock {gateId}, so {doorId} behind it would be content no player reaches");
-
-            WalkVisibleGraphFromArrival(map)
-                .Should().NotContain(doorId, $"{doorId} is listed as waiting for {gateId}");
-
-            WalkVisibleGraphFromArrival(map, new HashSet<string>([gateId], StringComparer.Ordinal))
-                .Should().Contain(doorId,
-                    $"unlocking {gateId} is the authored way through, so it has to put {doorId} in reach");
-
-            var everyOtherHiddenNode = map.Nodes
-                .Where(node => node.IsHidden && node.Id != gateId)
-                .Select(node => node.Id)
-                .ToHashSet(StringComparer.Ordinal);
-
-            WalkVisibleGraphFromArrival(map, everyOtherHiddenNode)
-                .Should().NotContain(doorId,
-                    $"{gateId} is named as the only discovery in front of {doorId}; unlocking every other hidden " +
-                    "node must leave it out of reach, or the name is the wrong one");
-        }
-    }
-
-    [Fact]
-    public async Task SeedAsync_AddsBidirectionalBypassWalksAroundHiddenLocations()
-    {
-        await using var db = CreateDbContext();
-
-        await MapGraphSeeder.SeedAsync(db);
-
-        var edges = await db.MapEdges.AsNoTracking().ToListAsync();
-
-        // Measured on the seeded graph: the generated chain already owns every direction the authored edges left
-        // free, so each bypass takes the next one. Both hops are asserted because a bypass that exists in one
-        // direction only would walk the player past the hidden span and strand them there.
-        AssertWalkBypass(
-            edges, "zone:grevenmire",
-            "zone:grevenmire:entry", "zone:grevenmire:location:mire-crossing",
-            MapDirection.South, MapDirection.North);
-        AssertWalkBypass(
-            edges, "zone:ashlen-wood",
-            "zone:ashlen-wood:location:old-clearing", "zone:ashlen-wood:location:wood-road",
-            MapDirection.North, MapDirection.West);
-
-        // Additive, not a replacement: the authored walk through the hidden node survives, so the bypass is an
-        // extra route for the player who has not found it rather than a route moved off it.
-        edges.Should().Contain(e => e.FromNodeId == "zone:ashlen-wood:location:strangled-oak"
-                                    && e.ToNodeId == "zone:ashlen-wood:location:wood-road");
-        edges.Should().Contain(e => e.FromNodeId == "zone:grevenmire:location:bone-hollow"
-                                    && e.ToNodeId == "zone:grevenmire:location:mire-crossing");
-    }
-
-    [Fact]
-    public async Task SeedAsync_LinksEveryRegionZoneNodeToItsZoneMap()
-    {
-        await using var db = CreateDbContext();
-
-        await MapGraphSeeder.SeedAsync(db);
-
-        var maps = await db.Maps
-            .Include(m => m.Nodes)
-            .Include(m => m.Edges)
-            .AsNoTracking()
-            .ToListAsync();
-
-        var zoneMapIds = maps
-            .Where(m => m.MapType == MapType.Zone)
-            .Select(m => m.Id)
-            .ToHashSet(StringComparer.Ordinal);
-
-        var regionZoneNodes = maps
-            .Where(m => m.MapType == MapType.Region)
-            .SelectMany(m => m.Nodes)
-            .Where(n => n.NodeType == MapNodeType.Zone && n.RefId is { Length: > 0 })
-            .Where(n => zoneMapIds.Contains($"zone:{n.RefId}"))
-            .ToList();
-
-        regionZoneNodes.Should().NotBeEmpty();
-        regionZoneNodes.Should().OnlyContain(
-            n => n.TargetMapId == $"zone:{n.RefId}",
-            "a zone node with no target map is a dead end: travel only loads another map when the node names one, so the player would stand on the region map forever");
-
-        // The route a player actually walks, and the one harvesting depends on: the region entry only reaches
-        // Crestfall, and Crestfall reaches the wood — where the forage nodes are.
-        var varenmark = maps.Single(m => m.Id == "region:varenmark");
-        varenmark.Nodes
-            .Single(n => n.Id == "region:varenmark:zone:ashlen-wood")
-            .TargetMapId.Should().Be("zone:ashlen-wood");
-
-        varenmark.Edges.Should().Contain(
-            e => (e.FromNodeId == "region:varenmark:zone:crestfall" && e.ToNodeId == "region:varenmark:zone:ashlen-wood")
-                 || (e.FromNodeId == "region:varenmark:zone:ashlen-wood" && e.ToNodeId == "region:varenmark:zone:crestfall"),
-            "the wood has to be adjacent to something the region entry reaches");
-    }
-
-    [Fact]
-    public async Task SeedAsync_CreatesRegionAndZoneMapsWithExits()
-    {
-        await using var db = CreateDbContext();
-
-        await MapGraphSeeder.SeedAsync(db);
-
-        var varenmark = await db.Maps
-            .Include(m => m.Nodes)
-            .AsNoTracking()
-            .SingleAsync(m => m.Id == "region:varenmark");
-
-        varenmark.MapType.Should().Be(MapType.Region);
-        varenmark.EntryNodeId.Should().Be("region:varenmark:entry");
-        varenmark.Nodes.Should().Contain(n => n.NodeType == MapNodeType.Zone && n.RefId == "crestfall");
-        varenmark.Nodes.Should().Contain(n =>
-            n.NodeType == MapNodeType.RegionExit &&
-            n.TargetMapId == "region:greymoor" &&
-            n.TargetNodeId == "region:greymoor:entry");
-
-        var crestfall = await db.Maps
-            .Include(m => m.Nodes)
-            .AsNoTracking()
-            .SingleAsync(m => m.Id == "zone:crestfall");
-
-        crestfall.MapType.Should().Be(MapType.Zone);
-        crestfall.Nodes.Should().Contain(n =>
-            n.NodeType == MapNodeType.Location && n.RefId == "crestfall-square");
-        crestfall.Nodes.Should().Contain(n =>
-            n.NodeType == MapNodeType.ZoneExit &&
-            n.TargetMapId == "zone:the-droveway" &&
-            n.TargetNodeId == "zone:the-droveway:entry");
-        crestfall.Nodes.Should().Contain(n =>
-            n.NodeType == MapNodeType.RegionExit &&
-            n.TargetMapId == "region:varenmark" &&
-            n.TargetNodeId == "region:varenmark:entry");
-    }
-
-    [Fact]
-    public async Task SeedAsync_EveryLiveZoneCanBeEnteredThroughADoorRatherThanItsRegionNode()
-    {
-        // The seeder links every region Zone node to its zone map, so a reachability rule that counts any
-        // target sees every zone as reachable and cannot tell a zone with a door from one a player can only
-        // reach by standing on the region board next to its marker. A zone authored without a door has to be
-        // visible here: the Drowning Pits sat live and unenterable while every per-map rule passed. The rule
-        // measures doors, not reachability — a marker beside the region entry is still a way in, and the warning
-        // says so — so this list is the authored debt of zones with no door, not a claim that nobody reaches them.
-        await using var db = CreateDbContext();
-
-        await MapGraphSeeder.SeedAsync(db);
-
-        var maps = await db.Maps
-            .Include(m => m.Nodes)
-            .Include(m => m.Edges)
-            .AsNoTracking()
-            .ToListAsync();
+        var maps = await LoadMapsAsync(db);
+        var locations = await db.ZoneLocations.AsNoTracking().ToListAsync();
 
         var result = MapGraphValidator.ValidateWorld(
             maps.Select(ToGraph).ToList(),
-            liveMapIds: maps
-                .Where(m => m.IsActive && m.MapType == MapType.Zone)
-                .Select(m => m.Id)
+            knownRegionSlugs: maps.Where(map => map.MapType == MapType.Region).Select(map => map.OwnerId)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase),
+            knownZoneSlugs: maps.Where(map => map.MapType == MapType.Zone).Select(map => map.OwnerId)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase),
+            knownLocationSlugs: locations.Select(location => location.Slug)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase));
 
-        var reachableOnlyFromARegionNode = result.Issues
-            .Where(issue => issue.Code == "map_unreachable")
-            .Select(issue => issue.MapId!)
-            .OrderBy(mapId => mapId, StringComparer.Ordinal)
-            .ToList();
+        result.Issues.Where(issue => issue.Severity == MapGraphValidationSeverity.Error)
+            .Should().BeEmpty("the derived graph must not carry a single error");
 
-        reachableOnlyFromARegionNode.Should().NotContain("zone:drowning-pits",
-            "the descent from Grevenmire is the repair every zone below needs, and this journey proved it works");
-        reachableOnlyFromARegionNode.Should().BeSubsetOf(SeededZonesWithNoInboundDoor,
-            "a zone that is not on the debt list and has no door on another map was authored without one: add the " +
-            "ZoneExit a neighbouring zone map needs rather than adding it here");
+        // Nothing is expected: a zone board's entry is the visible location a character arrives on, and once the
+        // entry is validated as a role rather than a node kind there is no warning left to carry. The world rule
+        // that needs a live map to report (a live zone no door reaches) is not armed here — `liveMapIds` is not
+        // supplied, which is the normal state of a graph being authored.
+        result.Issues.Should().BeEmpty("the derived graph is clean: no errors and no warnings");
     }
 
-    /// <summary>
-    /// Zone exits that no walk from Arrival can reach until a hidden location is discovered, with the hidden
-    /// location that opens each one.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Every other visible <c>ZoneExit</c> has to sit in <c>WalkVisibleGraphFromArrival</c>. A door behind a
-    /// hidden location is authored content — the player finds the place and the track past it opens — but it is
-    /// only acceptable when it is named here, because the alternative is a door parked on a hidden span by an
-    /// authoring slip, which reads identically from the graph and cannot be told apart by any validator rule.
-    /// </para>
-    /// <para>
-    /// <c>SeedAsync_EveryZoneExitIsWalkableFromArrivalOrWaitsBehindItsNamedDiscovery</c> proves each entry from the
-    /// seeded data: the gate exists, is a hidden location, carries an unlock type, is sufficient on its own, and is
-    /// necessary — unlocking every other hidden node on the map still does not reach the door. Delete a row when
-    /// the door moves onto a visible node, or when the hidden node it waits on stops being hidden.
-    /// </para>
-    /// </remarks>
-    private static readonly IReadOnlyDictionary<string, string> ZoneExitsWaitingBehindADiscovery =
-        new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            // The wood's northern track is authored on the Strangled Oak, which a passive skill check reveals;
-            // no visible link reaches it, so the oak is the way through.
-            ["zone:ashlen-wood:exit:zone:the-droveway"] = "zone:ashlen-wood:location:strangled-oak",
-            // The mirror hop. The Droveway's path back is authored on the Sunken Fields, which shares the oak's
-            // unlock type; the Drove Road bypass does not reach it.
-            ["zone:the-droveway:exit:zone:ashlen-wood"] = "zone:the-droveway:location:sunken-fields",
-        };
-
-    /// <summary>
-    /// Live zone maps that no door on another map leads to. A character standing beside one's marker on a region
-    /// board can still walk in — the board is a way in from that node — but a door is the authored shape every
-    /// live zone is expected to have, and the warning says that rather than claiming the zone is unreachable.
-    /// Fixing one is content work: add a <c>ZoneExit</c> on a neighbouring zone map, the shape of
-    /// <c>zone:grevenmire:exit:zone:drowning-pits</c>, and delete its row here. The list may only shrink.
-    /// </summary>
-    private static readonly string[] SeededZonesWithNoInboundDoor =
-    [
-        // The dev sandbox is entered by the test harness, not on foot, and is invisible to players.
-        "zone:playground",
-    ];
-
-    /// <summary>
-    /// Asserts that one bypass walk exists in both directions and is an ordinary visible walk.
-    /// </summary>
-    /// <param name="edges">Every persisted edge.</param>
-    /// <param name="mapId">Map that owns the bypass.</param>
-    /// <param name="first">Node on one side of the hidden span.</param>
-    /// <param name="second">Node on the other side of the hidden span.</param>
-    /// <param name="firstToSecond">Expected direction of <paramref name="first"/> → <paramref name="second"/>.</param>
-    /// <param name="secondToFirst">Expected direction of <paramref name="second"/> → <paramref name="first"/>.</param>
-    private static void AssertWalkBypass(
-        IEnumerable<RealmEngine.Data.Entities.MapEdge> edges,
-        string mapId,
-        string first,
-        string second,
-        MapDirection firstToSecond,
-        MapDirection secondToFirst)
+    [Fact]
+    public async Task SeedAsync_RefusesAConnectionRowThatPointsAtNothing()
     {
-        edges.Single(e => e.MapId == mapId && e.FromNodeId == first && e.ToNodeId == second)
-            .Should().BeEquivalentTo(new
-            {
-                MapId = mapId,
-                Direction = firstToSecond,
-                EdgeType = MapEdgeType.Walk,
-                IsTraversable = true,
-                IsHidden = false,
-            });
+        await using var db = CreateDbContext();
 
-        edges.Single(e => e.MapId == mapId && e.FromNodeId == second && e.ToNodeId == first)
-            .Should().BeEquivalentTo(new
-            {
-                MapId = mapId,
-                Direction = secondToFirst,
-                EdgeType = MapEdgeType.Walk,
-                IsTraversable = true,
-                IsHidden = false,
-            });
+        await ZoneLocationsSeeder.SeedAsync(db);
+        db.ZoneLocationConnections.Add(new ZoneLocationConnection
+        {
+            FromLocationSlug = "crestfall-square",
+            ToZoneId = "no-such-zone",
+            ConnectionType = "exit",
+        });
+        await db.SaveChangesAsync();
+
+        await FluentActions.Awaiting(() => MapGraphSeeder.SeedAsync(db))
+            .Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*no-such-zone*");
     }
 
     /// <summary>
-    /// Walks one map the way a character does: from Arrival, along traversable and visible edges, never
+    /// Walks one map the way a character does: from the board's entry, along traversable and visible edges, never
     /// entering a hidden node and never stepping onto a node that changes maps.
     /// </summary>
-    /// <remarks>
-    /// <c>TravelToNodeHubCommand</c> only loads another map when the selected node carries a
-    /// <c>TargetMapId</c>, so an exit, portal or zone node is a fresh walk on the destination map rather
-    /// than a corridor inside this one; expanding it here would report a location as reachable when the
-    /// only path to it leaves the map. The walk answers the same question on a zone map (which locations
-    /// Arrival reaches) and on a region board (which zone markers Arrival is adjacent to).
-    /// <para>
-    /// <paramref name="unlockedHiddenNodeIds"/> is the discovery case: a hidden location the player has
-    /// unlocked is walkable like any other, while every hidden node not named here still stops the walk.
-    /// Exits stay non-expanded either way, so "reachable once this is discovered" still means reachable on
-    /// this map.
-    /// </para>
-    /// </remarks>
-    /// <param name="map">Persisted map with its nodes and edges.</param>
-    /// <param name="unlockedHiddenNodeIds">Hidden nodes to treat as passable, or <see langword="null"/> for a
-    /// character who has discovered nothing.</param>
-    /// <returns>Every visible node id Arrival can walk to, including Arrival itself.</returns>
-    private static HashSet<string> WalkVisibleGraphFromArrival(
-        RealmEngine.Data.Entities.Map map,
-        IReadOnlySet<string>? unlockedHiddenNodeIds = null)
+    private static HashSet<string> WalkVisibleGraphFromEntry(Map map)
     {
-        var nodes = map.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        var nodes = map.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
         var outgoing = map.Edges
-            .Where(e => e.IsTraversable && !e.IsHidden)
-            .ToLookup(e => e.FromNodeId, StringComparer.Ordinal);
+            .Where(edge => edge.IsTraversable && !edge.IsHidden)
+            .ToLookup(edge => edge.FromNodeId, StringComparer.Ordinal);
 
         var reachable = new HashSet<string>(StringComparer.Ordinal);
+
         if (map.EntryNodeId is not { Length: > 0 } entryId || !nodes.TryGetValue(entryId, out var entry))
             return reachable;
 
         reachable.Add(entry.Id);
-        var queue = new Queue<RealmEngine.Data.Entities.MapNode>();
+        var queue = new Queue<MapNode>();
         queue.Enqueue(entry);
 
         while (queue.Count > 0)
         {
             var current = queue.Dequeue();
-            if (!string.IsNullOrWhiteSpace(current.TargetMapId))
-                continue;
+            if (!string.IsNullOrWhiteSpace(current.TargetMapId)) continue;
 
             foreach (var edge in outgoing[current.Id])
             {
                 if (!nodes.TryGetValue(edge.ToNodeId, out var next)) continue;
-                if (next.IsHidden && !(unlockedHiddenNodeIds?.Contains(next.Id) ?? false)) continue;
+                if (next.IsHidden) continue;
                 if (reachable.Add(next.Id)) queue.Enqueue(next);
             }
         }
@@ -501,7 +593,7 @@ public class MapGraphSeederTests
         return reachable;
     }
 
-    private static MapGraph ToGraph(RealmEngine.Data.Entities.Map map) =>
+    private static MapGraph ToGraph(Map map) =>
         new(
             map.Id,
             map.MapType,
@@ -510,38 +602,38 @@ public class MapGraphSeederTests
             map.Description,
             map.EntryNodeId,
             map.Nodes
-                .OrderBy(n => n.SortOrder)
-                .ThenBy(n => n.Id, StringComparer.OrdinalIgnoreCase)
-                .Select(n => new MapNodeEntry(
-                    n.Id,
-                    n.MapId,
-                    n.NodeType,
-                    n.RefId,
-                    n.DisplayName,
-                    n.Description,
-                    n.IconKey,
-                    n.LayoutX,
-                    n.LayoutY,
-                    n.IsEntryPoint,
-                    n.IsExitPoint,
-                    n.TargetMapId,
-                    n.TargetNodeId,
-                    n.IsHidden,
-                    n.UnlockType,
-                    n.UnlockKey,
-                    n.DiscoverThreshold,
-                    n.SortOrder))
+                .OrderBy(node => node.SortOrder)
+                .ThenBy(node => node.Id, StringComparer.OrdinalIgnoreCase)
+                .Select(node => new MapNodeEntry(
+                    node.Id,
+                    node.MapId,
+                    node.NodeType,
+                    node.RefId,
+                    node.DisplayName,
+                    node.Description,
+                    node.IconKey,
+                    node.LayoutX,
+                    node.LayoutY,
+                    node.IsEntryPoint,
+                    node.IsExitPoint,
+                    node.TargetMapId,
+                    node.TargetNodeId,
+                    node.IsHidden,
+                    node.UnlockType,
+                    node.UnlockKey,
+                    node.DiscoverThreshold,
+                    node.SortOrder))
                 .ToList(),
             map.Edges
-                .Select(e => new MapEdgeEntry(
-                    e.Id,
-                    e.MapId,
-                    e.FromNodeId,
-                    e.ToNodeId,
-                    e.Direction,
-                    e.EdgeType,
-                    e.Label,
-                    e.IsTraversable,
-                    e.IsHidden))
+                .Select(edge => new MapEdgeEntry(
+                    edge.Id,
+                    edge.MapId,
+                    edge.FromNodeId,
+                    edge.ToNodeId,
+                    edge.Direction,
+                    edge.EdgeType,
+                    edge.Label,
+                    edge.IsTraversable,
+                    edge.IsHidden))
                 .ToList());
 }

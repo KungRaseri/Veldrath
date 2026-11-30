@@ -1,13 +1,19 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Claims;
 using System.Text.Json;
+using MediatR;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Veldrath.Contracts.Content;
 using Veldrath.Server.Data;
+using Veldrath.Server.Data.Entities;
+using Veldrath.Server.Features.Auth;
 using Veldrath.Server.Features.Dev;
 using Veldrath.Server.Features.LevelUp;
+using Veldrath.Server.Features.Quest;
 using Veldrath.Server.Tests.Infrastructure;
 
 namespace Veldrath.Server.Tests.Features;
@@ -18,9 +24,48 @@ public class DevEndpointTests(WebAppFactory factory)
 {
     private readonly HttpClient _client = factory.CreateClient();
 
-    // Helper — register + login, return bearer token.
+    // Helper — register + login, return bearer token. The dev group requires admin.debug, so the default
+    // caller holds the seeded Developer role, which carries it. Tests that prove a denial ask for an
+    // ordinary account (or a permission-only one) instead.
     private async Task<string> GetTokenAsync(string username)
     {
+        return (await factory.CreateAccountTokenAsync(username, Roles.Developer)).Token;
+    }
+
+    // Helper — authenticate as an account with no role and no permission: an ordinary player.
+    private async Task<string> GetOrdinaryTokenAsync(string username)
+    {
+        return (await factory.CreateAccountTokenAsync(username)).Token;
+    }
+
+    /// <summary>
+    /// Mints a token for an account that holds <c>admin.debug</c> as a direct user claim and no role at all.
+    /// </summary>
+    /// <remarks>
+    /// This is the proof that the group authorizes on the permission rather than on a role name: no role in
+    /// <see cref="Roles"/> grants anything here, only the claim the caller granted explicitly.
+    /// </remarks>
+    /// <param name="username">Username of the account to create.</param>
+    /// <returns>A bearer token whose caller holds <see cref="Permissions.DebugAccess"/>.</returns>
+    private async Task<string> GetPermissionOnlyTokenAsync(string username)
+    {
+        var (_, accountId) = await factory.CreateAccountTokenAsync(username);
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var userManager = scope.ServiceProvider.GetRequiredService<UserManager<PlayerAccount>>();
+            var user = await userManager.FindByNameAsync(username);
+            user.Should().NotBeNull($"the test account {username} should exist");
+
+            var added = await userManager.AddClaimAsync(
+                user!,
+                new Claim(RolePermissionResolver.PermissionClaimType, Permissions.DebugAccess));
+            added.Succeeded.Should().BeTrue(string.Join("; ", added.Errors.Select(e => e.Description)));
+        }
+
+        // The access snapshot is cached per account in the shared fixture host; the grant must be visible now.
+        AccountProvisioningService.Invalidate(accountId);
+
         return (await factory.CreateAccountTokenAsync(username)).Token;
     }
 
@@ -71,6 +116,73 @@ public class DevEndpointTests(WebAppFactory factory)
         // Dev list should have all public zones plus at least the playground.
         devZones!.Length.Should().BeGreaterThan(publicZones!.Length);
         devZones.Should().Contain(z => z.Id == "playground");
+    }
+
+    [Fact]
+    public async Task GetDevZones_WithOnlyTheDebugPermission_IsAllowed()
+    {
+        var token = await GetPermissionOnlyTokenAsync("DevZones_PermissionOnly");
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        var zones = await _client.GetFromJsonAsync<ZoneDto[]>("/api/dev/zones");
+
+        zones.Should().NotBeNull();
+        zones!.Should().Contain(z => z.Id == "playground");
+    }
+
+    // ─── The permission gate ─────────────────────────────────────────────────
+
+    /// <summary>
+    /// Every route in the group, denied to an ordinary authenticated player in the environment that admits
+    /// the tooling, with the two writes leaving the character untouched.
+    /// </summary>
+    /// <remarks>
+    /// The environment check is no longer the whole gate: in <c>Test</c> the routes exist, so the only thing
+    /// that can refuse this caller is the group's <c>admin.debug</c> requirement. Running the writes against a
+    /// real character is what makes the assertion about state, not just about a status code.
+    /// </remarks>
+    [Fact]
+    public async Task DevEndpoints_OrdinaryAuthenticatedAccount_AreForbiddenAndWriteNothing()
+    {
+        var token = await GetOrdinaryTokenAsync("DevDenied_Ordinary");
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        var create = await client.PostAsJsonAsync("/api/characters",
+            new { Name = "DevDenied_Hero", ClassName = "Warrior" });
+        create.StatusCode.Should().Be(HttpStatusCode.Created);
+        var character = await create.Content.ReadFromJsonAsync<CharacterDto>();
+        character.Should().NotBeNull();
+
+        var before = await ReadStoredCharacterAsync(character!.Id);
+
+        var zones = await client.GetAsync("/api/dev/zones");
+        var zone = await client.GetAsync("/api/dev/zones/playground");
+        var locations = await client.GetAsync("/api/dev/zones/playground/locations");
+        var teleport = await client.PostAsJsonAsync("/api/dev/teleport",
+            new { CharacterId = character.Id, ZoneId = "playground" });
+        var experience = await client.PostAsJsonAsync("/api/dev/experience",
+            new { CharacterId = character.Id, Amount = 100 });
+
+        zones.StatusCode.Should().Be(HttpStatusCode.Forbidden, "the group requires admin.debug");
+        zone.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        locations.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        teleport.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        experience.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        var after = await ReadStoredCharacterAsync(character.Id);
+        after.Should().Be(before, "a denied write must leave the character exactly as it was");
+    }
+
+    /// <summary>Reads the stored fields a refused dev write would have changed.</summary>
+    /// <param name="characterId">Character to read.</param>
+    /// <returns>Zone, location and experience as the database holds them.</returns>
+    private async Task<(string Zone, string? Location, long Experience)> ReadStoredCharacterAsync(Guid characterId)
+    {
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var character = await db.Characters.AsNoTracking().SingleAsync(c => c.Id == characterId);
+        return (character.CurrentZoneId, character.CurrentZoneLocationSlug, character.Experience);
     }
 
     // ─── GET /api/zones — public list must never expose playground ───────────
@@ -148,6 +260,37 @@ public class DevEndpointTests(WebAppFactory factory)
         var characters = await _client.GetFromJsonAsync<CharacterDto[]>("/api/characters");
         var character = characters!.Single(c => c.Id == characterId);
         character.CurrentZoneId.Should().Be("playground");
+    }
+
+    /// <summary>
+    /// A teleport survives the next login: the tutorial handoff must not stage the character back at the camp.
+    /// </summary>
+    /// <remarks>
+    /// <c>GameHub.SelectCharacter</c> runs the tutorial handoff on every login of a character that has not started it,
+    /// and that handoff places the character on the tutorial start location. A dev teleport is an explicit operator
+    /// placement, so it records the handoff's marker; without it the next login reverts the move and a caller that
+    /// teleported a character in order to test a zone is handed a character standing in Crestfall. The assertion is
+    /// the handoff's own outcome rather than the blob alone: a second run must skip and leave the teleported zone.
+    /// </remarks>
+    [Fact]
+    public async Task Teleport_SurvivesTheTutorialHandoffOnTheNextLogin()
+    {
+        var (token, characterId) = await RegisterWithCharacterAsync("DevTeleport_Tutorial");
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        var teleport = await _client.PostAsJsonAsync("/api/dev/teleport",
+            new { CharacterId = characterId, ZoneId = "the-droveway" });
+        teleport.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        using var scope = factory.Services.CreateScope();
+        var mediator = scope.ServiceProvider.GetRequiredService<ISender>();
+        var tutorial = await mediator.Send(new PrepareTutorialHubCommand(characterId));
+
+        tutorial.Skipped.Should().BeTrue("a character an operator has placed has already been onboarded");
+        tutorial.Placed.Should().BeFalse();
+
+        var characters = await _client.GetFromJsonAsync<CharacterDto[]>("/api/characters");
+        characters!.Single(c => c.Id == characterId).CurrentZoneId.Should().Be("the-droveway");
     }
 
     // ─── POST /api/dev/experience ────────────────────────────────────────────
@@ -293,5 +436,60 @@ public class DevEndpointTests(WebAppFactory factory)
         // Verify persistence
         var characters = await _client.GetFromJsonAsync<CharacterDto[]>("/api/characters");
         characters!.Single(c => c.Id == characterId).CurrentZoneLocationSlug.Should().Be("playground-clearing");
+    }
+
+    // ─── Environment gate under Production ───────────────────────────────────
+
+    [Fact]
+    public async Task DevEndpoints_UnderProduction_AreUnreachableEvenForAnAuthorizedCaller()
+    {
+        // The shared fixture runs in "Test", which the gate admits. Proving the endpoints are
+        // unreachable in production needs a host that is neither Development nor Test.
+        await using var production = new ProductionWebAppFactory();
+        var (token, accountId) = await production.CreateAccountTokenAsync("DevProd_User");
+
+        // Give the caller the exact permission the group requires, so a 403 below proves the environment
+        // refused an otherwise-authorized caller rather than that RBAC was missing.
+        using (var scope = production.Services.CreateScope())
+        {
+            var userManager = scope.ServiceProvider.GetRequiredService<UserManager<PlayerAccount>>();
+            var user = await userManager.FindByIdAsync(accountId.ToString());
+            user.Should().NotBeNull("the production host must have created the test caller");
+
+            var granted = await userManager.AddClaimAsync(
+                user!,
+                new Claim(RolePermissionResolver.PermissionClaimType, Permissions.DebugAccess));
+            granted.Succeeded.Should().BeTrue(
+                $"the production test caller must hold admin.debug: {string.Join("; ", granted.Errors.Select(e => e.Description))}");
+
+            (await userManager.GetClaimsAsync(user!)).Should().Contain(
+                c => c.Type == RolePermissionResolver.PermissionClaimType && c.Value == Permissions.DebugAccess,
+                "the setup grant has to be visible before the first request, or the 403 is not about the environment");
+        }
+
+        // The production host had no earlier request for this account, but drop any snapshot just in case.
+        AccountProvisioningService.Invalidate(accountId);
+
+        using var anonymous = production.CreateClient();
+        (await anonymous.GetAsync("/api/dev/zones")).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+
+        using var authenticated = production.CreateClient();
+        authenticated.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        var zones = await authenticated.GetAsync("/api/dev/zones");
+        var zone = await authenticated.GetAsync("/api/dev/zones/playground");
+        var locations = await authenticated.GetAsync("/api/dev/zones/playground/locations");
+        var teleport = await authenticated.PostAsJsonAsync("/api/dev/teleport",
+            new { CharacterId = Guid.NewGuid(), ZoneId = "playground" });
+        var experience = await authenticated.PostAsJsonAsync("/api/dev/experience",
+            new { CharacterId = Guid.NewGuid(), Amount = 100 });
+
+        // The grant opens the group; the environment check is what refuses it.
+        zones.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        zone.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        locations.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        teleport.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        experience.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await zones.Content.ReadAsStringAsync()).Should().Contain("Dev endpoints are not available.");
     }
 }

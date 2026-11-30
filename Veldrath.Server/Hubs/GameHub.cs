@@ -68,6 +68,7 @@ public class GameHub : Hub
     private readonly IRandomSource _random;
     private readonly IZoneLocationRepository? _locations;
     private readonly IZoneLobbyResolver? _lobbies;
+    private readonly IAccountAccessReader? _accounts;
 
     private static readonly JsonSerializerOptions _jsonOptions = new() { PropertyNameCaseInsensitive = true };
 
@@ -105,7 +106,8 @@ public class GameHub : Hub
         Veldrath.Server.Features.Zones.IZoneInstanceService? zoneInstances = null,
         IRandomSource? randomSource = null,
         IZoneLocationRepository? locations = null,
-        IZoneLobbyResolver? lobbies = null)
+        IZoneLobbyResolver? lobbies = null,
+        IAccountAccessReader? accounts = null)
     {
         _logger = logger;
         _characterRepo = characterRepo;
@@ -126,6 +128,7 @@ public class GameHub : Hub
         _random = randomSource ?? SystemRandomSource.Shared;
         _locations = locations;
         _lobbies = lobbies;
+        _accounts = accounts;
     }
 
     public override async Task OnConnectedAsync()
@@ -1105,8 +1108,9 @@ public class GameHub : Hub
     }
 
     /// <summary>
-    /// Moves the caller's active character along the map graph, validating adjacency and resolving
-    /// exit transitions. Sends <c>NodeTraveled</c> to the caller on success.
+    /// Moves the caller's active character to the requested node by planning a route over the map graph,
+    /// resolving exit transitions, and reporting the route it walked. Sends <c>NodeTraveled</c> to the caller
+    /// on success.
     /// </summary>
     /// <param name="request">Target map and node identifiers.</param>
     public async Task TravelToNode(TravelToNodeHubRequest request)
@@ -2549,8 +2553,8 @@ public class GameHub : Hub
     }
 
     /// <summary>
-    /// Turns in a completed quest, grants its gold/experience rewards through the existing commands,
-    /// and broadcasts <c>QuestTurnedIn</c>.
+    /// Turns in a completed quest, grants its gold/experience rewards through the existing commands, announces the
+    /// item rewards the handler already wrote into the bag, and broadcasts <c>QuestTurnedIn</c>.
     /// </summary>
     /// <param name="slug">Quest slug.</param>
     public async Task TurnInQuest(string slug)
@@ -2638,12 +2642,20 @@ public class GameHub : Hub
             result.Slug,
             result.GoldReward,
             result.XpReward,
+            result.Rewards,
             result.Quests,
         });
 
+        // The handler writes the item rewards straight into the bag the shell reads, so the turn-in is also what
+        // refreshes it: without this snapshot the potions would sit on the server until the next inventory event.
+        if (result.Rewards.Count > 0)
+        {
+            await TrySendInventorySnapshotAsync(characterId);
+        }
+
         _logger.LogInformation(
-            "Character {CharacterId} turned in quest '{Slug}' (+{Gold} gold, +{Xp} xp)",
-            characterId, result.Slug, result.GoldReward, result.XpReward);
+            "Character {CharacterId} turned in quest '{Slug}' (+{Gold} gold, +{Xp} xp, +{ItemStacks} item stack(s))",
+            characterId, result.Slug, result.GoldReward, result.XpReward, result.Rewards.Count);
     }
 
     /// <summary>
@@ -3474,6 +3486,32 @@ public class GameHub : Hub
     // ── Chat ─────────────────────────────────────────────────────────────────
 
     /// <summary>
+    /// Refuses the caller's chat send when the account is inside an active mute, and tells the caller why.
+    /// </summary>
+    /// <remarks>
+    /// This is the one mute gate behind every direct sender — zone, party, global, whisper and the
+    /// slash-command entry point — so a channel cannot be added without it by accident. It runs after the
+    /// caller's character/zone prerequisites and before routing, party or target lookup, so a muted account
+    /// never reaches a recipient. Only the caller is told; nothing is broadcast and no other player learns
+    /// that the sender is muted.
+    /// </remarks>
+    /// <returns><see langword="true"/> when the caller is muted and the send must stop.</returns>
+    private async Task<bool> RefuseIfMutedAsync()
+    {
+        // The persisted account mute is the authority: a permanent mute has no expiry, and a temporary one
+        // stops blocking as soon as its UTC expiry passes.
+        var account = await _userManager.FindByIdAsync(GetAccountId().ToString());
+        if (account is null || !account.IsMuted ||
+            (account.MutedUntil is not null && account.MutedUntil <= DateTimeOffset.UtcNow))
+            return false;
+
+        var until = account.MutedUntil.HasValue ? $" until {account.MutedUntil:u}" : string.Empty;
+        await Clients.Caller.SendAsync("SystemMessage",
+            $"You are muted{until}. Reason: {account.MuteReason ?? "No reason given."}");
+        return true;
+    }
+
+    /// <summary>
     /// Broadcasts a chat message to all players currently in the caller's zone.
     /// </summary>
     /// <param name="request">The message payload.</param>
@@ -3484,6 +3522,9 @@ public class GameHub : Hub
             await Clients.Caller.SendAsync("Error", "SelectCharacter must be called before SendZoneMessage");
             return;
         }
+
+        if (await RefuseIfMutedAsync())
+            return;
 
         if (string.IsNullOrWhiteSpace(request.Message))
             return;
@@ -3513,6 +3554,9 @@ public class GameHub : Hub
             await Clients.Caller.SendAsync("Error", "SelectCharacter must be called before SendPartyMessage");
             return;
         }
+
+        if (await RefuseIfMutedAsync())
+            return;
 
         if (string.IsNullOrWhiteSpace(request.Message))
             return;
@@ -3548,15 +3592,8 @@ public class GameHub : Hub
         }
 
         // Mute check — blocked callers cannot broadcast globally.
-        var globalMuteAccount = await _userManager.FindByIdAsync(GetAccountId().ToString());
-        if (globalMuteAccount is not null && globalMuteAccount.IsMuted &&
-            (globalMuteAccount.MutedUntil is null || globalMuteAccount.MutedUntil > DateTimeOffset.UtcNow))
-        {
-            var until = globalMuteAccount.MutedUntil.HasValue ? $" until {globalMuteAccount.MutedUntil:u}" : string.Empty;
-            await Clients.Caller.SendAsync("SystemMessage",
-                $"You are muted{until}. Reason: {globalMuteAccount.MuteReason ?? "No reason given."}");
+        if (await RefuseIfMutedAsync())
             return;
-        }
 
         if (string.IsNullOrWhiteSpace(request.Message))
             return;
@@ -3585,15 +3622,8 @@ public class GameHub : Hub
         }
 
         // Mute check — blocked callers cannot send whispers.
-        var whisperMuteAccount = await _userManager.FindByIdAsync(GetAccountId().ToString());
-        if (whisperMuteAccount is not null && whisperMuteAccount.IsMuted &&
-            (whisperMuteAccount.MutedUntil is null || whisperMuteAccount.MutedUntil > DateTimeOffset.UtcNow))
-        {
-            var until = whisperMuteAccount.MutedUntil.HasValue ? $" until {whisperMuteAccount.MutedUntil:u}" : string.Empty;
-            await Clients.Caller.SendAsync("SystemMessage",
-                $"You are muted{until}. Reason: {whisperMuteAccount.MuteReason ?? "No reason given."}");
+        if (await RefuseIfMutedAsync())
             return;
-        }
 
         if (string.IsNullOrWhiteSpace(request.Message) || string.IsNullOrWhiteSpace(request.TargetCharacterName))
             return;
@@ -3985,16 +4015,8 @@ public class GameHub : Hub
         }
 
         // Mute check — reject silently if still within the mute window.
-        var accountId = GetAccountId();
-        var account = await _userManager.FindByIdAsync(accountId.ToString());
-        if (account is not null && account.IsMuted &&
-            (account.MutedUntil is null || account.MutedUntil > DateTimeOffset.UtcNow))
-        {
-            var until = account.MutedUntil.HasValue ? $" until {account.MutedUntil:u}" : string.Empty;
-            await Clients.Caller.SendAsync("SystemMessage",
-                $"You are muted{until}. Reason: {account.MuteReason ?? "No reason given."}");
+        if (await RefuseIfMutedAsync())
             return;
-        }
 
         var maxLen = _modOptions.Value.MaxChatMessageLength;
         var text = request.Message?.Trim() ?? string.Empty;
@@ -4280,13 +4302,24 @@ public class GameHub : Hub
                     }
                     warnAccount.WarnCount++;
                     var threshold = _modOptions.Value.AutoBanWarnThreshold;
+                    var autoBanned = false;
                     if (warnAccount.WarnCount >= threshold)
                     {
                         warnAccount.IsBanned = true;
                         warnAccount.BannedUntil = null;
                         warnAccount.BanReason = $"Auto-banned after {warnAccount.WarnCount} warnings.";
+                        autoBanned = true;
                     }
-                    await _userManager.UpdateAsync(warnAccount);
+                    var warnUpdate = await _userManager.UpdateAsync(warnAccount);
+                    if (!warnUpdate.Succeeded)
+                    {
+                        await Clients.Caller.SendAsync("SystemMessage", "The warning could not be recorded.");
+                        return;
+                    }
+                    // A ban written here has to stop the next hub call in this process, so the cached account
+                    // snapshot is dropped only after Identity reports the update succeeded.
+                    if (autoBanned && _accounts is not null)
+                        await _accounts.EvictAsync(warnAccount.Id, Context.ConnectionAborted);
                     await Clients.Client(warnSession.ConnectionId).SendAsync("OnWarned",
                         new WarnedPayload(warnReason, warnAccount.WarnCount));
                     if (warnAccount.IsBanned)
@@ -4531,7 +4564,17 @@ public class GameHub : Hub
                     banAccount.IsBanned = true;
                     banAccount.BannedUntil = null;
                     banAccount.BanReason = banReason;
-                    await _userManager.UpdateAsync(banAccount);
+                    var banUpdate = await _userManager.UpdateAsync(banAccount);
+                    if (!banUpdate.Succeeded)
+                    {
+                        await Clients.Caller.SendAsync("SystemMessage", "The ban could not be recorded.");
+                        return;
+                    }
+                    // Evict only after the ban is persisted, so the next hub call reads it instead of the cached
+                    // pre-ban snapshot. An in-flight read cannot reinsert the old state: eviction waits on the
+                    // same per-account gate the fill holds.
+                    if (_accounts is not null)
+                        await _accounts.EvictAsync(banAccount.Id, Context.ConnectionAborted);
                     var banSession = await _playerSessionRepo.GetByCharacterIdAsync(banCharId);
                     if (banSession is not null)
                         await Clients.Client(banSession.ConnectionId).SendAsync("OnKicked", new KickedPayload(banReason));
@@ -4559,7 +4602,15 @@ public class GameHub : Hub
                     suspAccount.IsBanned = true;
                     suspAccount.BannedUntil = DateTimeOffset.UtcNow.AddHours(suspHours);
                     suspAccount.BanReason = suspReason;
-                    await _userManager.UpdateAsync(suspAccount);
+                    var suspUpdate = await _userManager.UpdateAsync(suspAccount);
+                    if (!suspUpdate.Succeeded)
+                    {
+                        await Clients.Caller.SendAsync("SystemMessage", "The suspension could not be recorded.");
+                        return;
+                    }
+                    // Same rule as /ban: the next hub call in this process must observe the suspension.
+                    if (_accounts is not null)
+                        await _accounts.EvictAsync(suspAccount.Id, Context.ConnectionAborted);
                     var suspSession = await _playerSessionRepo.GetByCharacterIdAsync(suspCharId);
                     if (suspSession is not null)
                         await Clients.Client(suspSession.ConnectionId).SendAsync("OnKicked", new KickedPayload(suspReason));

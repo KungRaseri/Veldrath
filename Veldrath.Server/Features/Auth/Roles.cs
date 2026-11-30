@@ -11,7 +11,7 @@ public static class Roles
     /// <summary>Full system access — all permissions granted.</summary>
     public const string Admin = "Admin";
 
-    /// <summary>Player-facing moderation: ban, kick, warn, view players.</summary>
+    /// <summary>Player-facing moderation: kick, warn, mute, view players, and send announcements.</summary>
     public const string Moderator = "Moderator";
 
     /// <summary>Community content curation: review and approve/reject Foundry submissions.</summary>

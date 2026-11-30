@@ -44,10 +44,18 @@ export const ASHLEN_WOOD_POOLS: Record<string, PoolEntry[]> = {
 	'strangled-oak': []
 };
 
-/** The four Crestfall locations. All four are a town, an inn, a quarter or the respawn square — none may pool. */
+/**
+ * Every Crestfall location. The town's four — a market, an inn, a quarter and the respawn square — may not pool
+ * enemies, and neither may the tutorial camp: it is a staging point, not a place where anything lives.
+ *
+ * `first-light-camp` belongs to `crestfall` even though no player walks there twice. It is the seed's tutorial start
+ * (`Traits.IsTutorialStart`, hidden until a character stands on it), and the day it was added this list stopped
+ * matching the stored rows. Naming it here is the assertion: every location the zone has is one that spawns nothing.
+ */
 export const CRESTFALL_LOCATIONS = [
 	'aurelian-market',
 	'crestfall-square',
+	'first-light-camp',
 	'hearthbound-inn',
 	'low-quarter'
 ];
@@ -69,11 +77,19 @@ export const ARCHETYPE_NAMES: Record<string, string> = {
  */
 export const PLACED_INSTANCE = 'elder-goblin-chief';
 
-/** The zone's two pooled locations, and the map walk the journey takes through them. */
+/**
+ * The zone's two pooled locations, and the map walk the journey takes through them.
+ *
+ * `arrival` is the node a traveller coming from Crestfall lands on, and the graph derives it rather than authoring
+ * it: a door does not drop a character on the zone's entry location, it drops them on the road that leaves toward
+ * where they came from (`EdgeLanding`), and the Ashlen Wood's road home to Crestfall leaves from `wood-road`. So
+ * arriving from the town puts the character on The Wood Road — one walk short of the Old Clearing, which is also
+ * why the same node is the one to step out to when a refreshed roster is wanted.
+ */
 export const ZONE_ID = 'ashlen-wood';
 export const ENCOUNTER_LOCATION = 'old-clearing';
 export const MAP_NODES = {
-	arrival: 'Arrival',
+	arrival: 'The Wood Road',
 	encounter: 'The Old Clearing',
 	outOfZone: 'Road to Crestfall',
 	townSquare: 'The Crestfall Square',

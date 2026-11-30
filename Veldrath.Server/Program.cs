@@ -2,6 +2,7 @@ using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Prometheus;
@@ -86,7 +87,17 @@ try
     builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = 524_288);
 
     // SignalR
-    builder.Services.AddSignalR();
+    builder.Services.AddSignalR(options =>
+    {
+        // Invocation attempts are invisible to the HTTP limiter, so an opt-in filter counts them separately.
+        options.AddFilter<RateLimitObservationFilter>();
+        // A connection established before a ban keeps working otherwise; this refuses the next invocation.
+        options.AddFilter<BanGuardFilter>();
+        // Invocations travel inside the upgraded WebSocket frame, where `hub-commands` cannot see them; this
+        // charges each one to its channel's per-account budget and refuses with a HubException (the
+        // connection stays open). Runs after the ban guard so a banned caller is refused for that reason.
+        options.AddFilter<HubInvocationRateLimitFilter>();
+    });
 
     // CORS — browser clients (SvelteKit dev server, Docker web, production domain).
     // Resolves the allow-list, logs it, and fails fast in Production when it is localhost-only.
@@ -116,33 +127,61 @@ try
     builder.Services.Configure<Veldrath.Server.Settings.ModerationOptions>(
         builder.Configuration.GetSection("Moderation"));
 
-    var foundryWriteLimit = builder.Configuration.GetValue<int>("RateLimit:FoundryWritesPerMinute", 5);
-    var adminActionsLimit = builder.Configuration.GetValue<int>("RateLimit:AdminActionsPerMinute", 20);
-    var hubCommandsLimit = builder.Configuration.GetValue<int>("RateLimit:HubCommandsPerMinute", 120);
+    // Permits are per caller, not per process. There was no traffic to size them from on 2026-11-27:
+    // production held 4 accounts, 3 characters and 0 player sessions, and answered 0 of 18,778 proxy log
+    // lines with 429. These are therefore stated capacity assumptions, not observations (comment 717 on
+    // t_66e06bcf). The local harness measured what the previous process-wide buckets did: one account spent
+    // the whole `hub-commands` allowance and a second account was rejected on its first request, and
+    // malformed `foundry-writes` requests spent permits too. Each value is roughly three times the
+    // legitimate client burst that harness saw. A hub connection costs two permits (negotiate plus transport
+    // upgrade) and the browser reconnect cycle can spend eight more, so 30 covers connecting and reconnecting;
+    // a foundry submission is deliberate and rare, so its smaller burst is still generous; admin actions are
+    // burstier but still per operator. Revisit against observed rates once a deployment carries real players.
+    var foundryWriteLimit = builder.Configuration.GetValue<int>("RateLimit:FoundryWritesPerMinute", 20);
+    var adminActionsLimit = builder.Configuration.GetValue<int>("RateLimit:AdminActionsPerMinute", 40);
+    var hubCommandsLimit = builder.Configuration.GetValue<int>("RateLimit:HubCommandsPerMinute", 30);
+
+    // Measurement is opt-in and never changes enforcement: the three named policies below keep their permits,
+    // windows, assignments and rejection behaviour whether or not anything is observing them.
+    builder.Services.AddSingleton(provider => new RateLimitObservation(
+        builder.Configuration,
+        provider.GetRequiredService<ILogger<RateLimitObservation>>()));
+
+    // Per-account budgets for hub invocations, which the HTTP policies cannot meter. Channels and their
+    // permits are documented on HubInvocationRateLimiter; config keys override the measured defaults.
+    builder.Services.AddSingleton(provider => new HubInvocationRateLimiter(builder.Configuration));
+
     builder.Services.AddRateLimiter(opts =>
     {
-        opts.AddFixedWindowLimiter("foundry-writes", o =>
-        {
-            o.Window = TimeSpan.FromMinutes(1);
-            o.PermitLimit = foundryWriteLimit;
-        });
-        opts.AddFixedWindowLimiter("admin-actions", o =>
-        {
-            o.Window = TimeSpan.FromMinutes(1);
-            o.PermitLimit = adminActionsLimit;
-        });
-        // Throttles authenticated SignalR hub commands to prevent spam from modded clients.
-        opts.AddFixedWindowLimiter("hub-commands", o =>
-        {
-            o.Window = TimeSpan.FromMinutes(1);
-            o.PermitLimit = hubCommandsLimit;
-        });
+        // One bucket per caller per policy: the authenticated account subject, or the client address when a
+        // request carries no usable subject (Infrastructure/RateLimitPartitionKey). The policy names and config
+        // keys are unchanged, so the observation middleware and the OnRejected hook keep reporting.
+        opts.AddPolicy("foundry-writes", PolicyPartition(foundryWriteLimit));
+        opts.AddPolicy("admin-actions", PolicyPartition(adminActionsLimit));
+        // Meters SignalR connection establishment (negotiate plus transport upgrade). Command invocations travel
+        // inside the upgraded WebSocket frame and are metered separately, per account and channel, by
+        // HubInvocationRateLimitFilter.
+        opts.AddPolicy("hub-commands", PolicyPartition(hubCommandsLimit));
         opts.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+        // Records which policy and route template rejected a request. A no-op unless RateLimit:Observe is on.
+        opts.OnRejected = (rejected, _) =>
+        {
+            var observation = rejected.HttpContext.RequestServices.GetService<RateLimitObservation>();
+            var policy = RateLimitObservation.PolicyFor(rejected.HttpContext);
+            if (observation is not null && policy is not null)
+                observation.RecordRejection(policy, RateLimitObservation.RouteLabelFor(rejected.HttpContext));
+
+            return ValueTask.CompletedTask;
+        };
     });
 
     builder.Services.AddScoped<AccountService>();
     // Provisions the Identity row (roles/permissions) for a Better Auth account on first token use.
     builder.Services.AddScoped<AccountProvisioningService>();
+    // The moderation guards read the same snapshot through the interface, so both token shapes and the hub filter
+    // consult one per-process view of the account's ban state.
+    builder.Services.AddScoped<IAccountAccessReader>(provider =>
+        provider.GetRequiredService<AccountProvisioningService>());
     builder.Services.AddScoped<FoundryService>();
     builder.Services.AddScoped<FoundryNotificationWriter>();
     // The content write path, shared by the editor's endpoints and Foundry's review gate.
@@ -374,6 +413,8 @@ try
     app.UseCookiePolicy();
     app.UseAuthentication();
     app.UseAuthorization();
+    // Counts eligible HTTP attempts before the limiter decides; forwards the request unchanged either way.
+    app.UseMiddleware<RateLimitObservationMiddleware>();
     app.UseRateLimiter();
 
     // Run any pending EF migrations on startup (creates DB on first run, updates schema on upgrade)
@@ -537,8 +578,13 @@ try
     app.MapHub<GameHub>("/hubs/game").RequireRateLimiting("hub-commands");
 
     // Health checks
-    // /health        — overall status (Healthy / Degraded / Unhealthy)
-    // /health/detail — full JSON breakdown of every check
+    // /health        — overall status (Healthy / Degraded / Unhealthy). Public on purpose: the container
+    //                  healthcheck, the e2e stack and any external monitor poll it, and the default writer
+    //                  returns a single status word, nothing about the server's internals.
+    // /health/detail — full JSON breakdown of every check, including each failing check's exception
+    //                  message (component names, and whatever a driver puts in that message). It is an
+    //                  operator surface, so it requires the admin.users permission. Nothing polls it: the
+    //                  compose healthchecks and the e2e stack all wait on /health.
     app.MapHealthChecks("/health", new()
     {
         ResultStatusCodes =
@@ -558,7 +604,7 @@ try
             [HealthStatus.Degraded]  = StatusCodes.Status200OK,
             [HealthStatus.Unhealthy] = StatusCodes.Status503ServiceUnavailable
         }
-    });
+    }).RequireAuthorization(Permissions.ManageUsers);
 
     // Prometheus metrics — expose /metrics for scraping.
     // In production, restrict access to this endpoint at the network/proxy level.
@@ -576,6 +622,17 @@ finally
 {
     Log.CloseAndFlush();
 }
+
+// Builds one named policy's partitioner: a fixed-window bucket per caller, keyed by
+// Infrastructure/RateLimitPartitionKey. The window is a burst guard, not a quota, so fixed windows are enough.
+static Func<HttpContext, RateLimitPartition<string>> PolicyPartition(int permitLimit) =>
+    context => RateLimitPartition.GetFixedWindowLimiter(
+        RateLimitPartitionKey.For(context),
+        _ => new FixedWindowRateLimiterOptions
+        {
+            Window = TimeSpan.FromMinutes(1),
+            PermitLimit = permitLimit,
+        });
 
 // Detects migrations in __EFMigrationsHistory that no longer exist in the codebase
 // (e.g., after migrations are squashed or renamed during development).  In that state,

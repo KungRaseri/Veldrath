@@ -493,6 +493,43 @@ public class GameHubQuestItemTests : IDisposable
     }
 
     [Fact]
+    public async Task TurnInQuest_Announces_The_Item_Rewards_And_Refreshes_The_Bag()
+    {
+        await using var db = _factory.CreateContext();
+        var account = await HubHarness.SeedAccountAsync(db);
+        var (hub, clients, _, ctx, mediator, _) = HubHarness.Create(db, account.Id);
+        var characterId = Guid.NewGuid();
+        ctx.EnterZoneState(characterId);
+        mediator.Returns(new TurnInQuestHubResult
+        {
+            Success = true,
+            Slug = "gather-mushrooms",
+            GoldReward = 15,
+            XpReward = 75,
+            Rewards = [new QuestItemRewardDto("health-potion", 3)],
+            Quests = [],
+        });
+        mediator.Returns(new AddGoldHubResult { Success = true, GoldAdded = 15, NewGoldTotal = 15 });
+        mediator.Returns(new GainExperienceHubResult { Success = true, NewLevel = 1, NewExperience = 75 });
+        mediator.Returns(new GetInventoryHubResult { Success = true });
+
+        await hub.TurnInQuest("gather-mushrooms");
+
+        var payload = clients.Caller.SentMessages.Single(m => m.Method == "QuestTurnedIn").Args[0];
+        payload.Should().BeEquivalentTo(new
+        {
+            CharacterId = characterId,
+            Slug = "gather-mushrooms",
+            GoldReward = 15,
+            Rewards = new[] { new QuestItemRewardDto("health-potion", 3) },
+        });
+
+        // The handler writes the potions straight into the bag, so the turn-in is the only event that can refresh
+        // the shell's inventory: without the snapshot they would sit on the server until the next item action.
+        clients.Caller.SentMessages.Should().ContainSingle(m => m.Method == "InventoryLoaded");
+    }
+
+    [Fact]
     public async Task TurnInQuest_With_No_Rewards_Sends_No_Reward_Commands()
     {
         await using var db = _factory.CreateContext();

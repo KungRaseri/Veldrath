@@ -3,6 +3,7 @@ using MediatR;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RealmEngine.Shared.Abstractions;
+using RealmEngine.Shared.Models;
 using Veldrath.Server.Data.Repositories;
 using Veldrath.Server.Settings;
 
@@ -54,6 +55,7 @@ public record PrepareTutorialHubResult
 public class PrepareTutorialHubCommandHandler(
     ICharacterRepository characterRepo,
     IZoneLocationRepository zoneLocations,
+    IMapGraphRepository mapGraph,
     ISender mediator,
     IOptions<TutorialOptions> options,
     ILogger<PrepareTutorialHubCommandHandler> logger)
@@ -125,6 +127,31 @@ public class PrepareTutorialHubCommandHandler(
         character.CurrentZoneLocationSlug = start.Slug;
         attrs[StartedAttributeKey] = 1;
         character.Attributes = JsonSerializer.Serialize(attrs);
+
+        // The staging node is hidden in content, and a hidden node is only visible while it is the character's current
+        // node or its location is unlocked (GetMapGraphHubCommand's rule). Staging the character *onto* the node is
+        // therefore what draws the camp on the map, and walking away is what makes it disappear — nothing to flag and
+        // nothing per character.
+        var zoneMap = await mapGraph.GetMapForZoneAsync(start.ZoneId, cancellationToken);
+        var stagingNode = zoneMap?.Nodes.FirstOrDefault(node =>
+            node.NodeType == MapNodeType.Location &&
+            string.Equals(node.RefId, start.Slug, StringComparison.OrdinalIgnoreCase));
+
+        if (zoneMap is null || stagingNode is null)
+        {
+            // A zone without a graph, or a graph that never placed the staging location. The zone and location fields
+            // are still right, so onboarding continues; the character keeps whatever map position they already had
+            // rather than a made-up node. The missing node is content debt, reported here instead of thrown.
+            logger.LogWarning(
+                "Zone {ZoneId} has no map node for tutorial start location {LocationSlug}; character {CharacterIdPrefix} keeps their saved map position",
+                start.ZoneId, start.Slug, character.Id.ToString()[..8]);
+        }
+        else
+        {
+            character.CurrentMapId = zoneMap.Id;
+            character.CurrentNodeId = stagingNode.Id;
+        }
+
         await characterRepo.UpdateAsync(character, cancellationToken);
 
         logger.LogInformation(

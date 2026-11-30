@@ -236,6 +236,10 @@ export interface MapGraphReceivedPayload {
 	errorMessage?: string | null;
 	map?: MapGraph | null;
 	currentNodeId?: string | null;
+	/** Node ids on `map` the server's travel planner can actually reach from `currentNodeId`. */
+	reachableNodeIds?: string[] | null;
+	/** Why travel refuses a visible node, keyed by node id, in the server's own wording. */
+	unreachableReasons?: Record<string, string> | null;
 	availableMaps?: unknown[] | null;
 }
 
@@ -247,6 +251,8 @@ export interface NodeTraveledPayload {
 	nodeType?: string | null;
 	mapChanged: boolean;
 	message?: string | null;
+	/** The node ids the server's route walked through, origin first — more than two entries means a multi-hop walk. */
+	path?: string[] | null;
 	zoneId?: string | null;
 	regionId?: string | null;
 	locationSlug?: string | null;
@@ -486,11 +492,18 @@ export interface QuestLogReceivedPayload {
 	available?: AvailableQuest[] | null;
 }
 
+/** An item stack the server granted when a quest was turned in. */
+export interface QuestItemReward {
+	itemRef: string;
+	quantity: number;
+}
+
 export interface QuestTurnedInPayload {
 	characterId?: string;
 	slug: string;
 	goldReward: number;
 	xpReward: number;
+	rewards?: QuestItemReward[] | null;
 	quests?: QuestLogEntry[] | null;
 }
 

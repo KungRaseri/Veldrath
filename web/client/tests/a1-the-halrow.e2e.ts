@@ -13,14 +13,8 @@ import {
 	type PoolEntry
 } from './support/a1-journey';
 import { walkTo } from './support/map';
-import {
-	apiBase,
-	gameToken,
-	makeAccount,
-	register,
-	stackEnabled,
-	stackSkipReason
-} from './support/stack';
+import { apiBase, makeAccount, register, stackEnabled, stackSkipReason } from './support/stack';
+import { withDevSetupToken } from './support/dev';
 
 /**
  * A1 — The Halrow plays, from a content pack to a character's bag.
@@ -80,11 +74,12 @@ import {
  *  2. its level is raised through the server-side `GainExperienceHubCommand` a quest turn-in pays through, reached
  *     through the development-only experience endpoint (`POST /api/dev/experience`) — the game hub deliberately has
  *     no gain-experience method, because a client-callable one is a progression bypass — to the top of the zone's
- *     own authored band (`4–6`).
+ *     own authored band (`4–6`). The endpoint requires `admin.debug`, so the award is issued with a separate setup
+ *     account's token ({@link withDevSetupToken}); the character, and the session it walks with, stay ordinary.
  *
  * Nothing writes the database directly and no response is mocked: every fight and every reward after the preparation
- * is the production path. The endpoint is the same command the quest path dispatches and is unreachable outside
- * Development/Test, which is the environment this isolated stack runs.
+ * is the production path. The endpoint is the same command the quest path dispatches, it refuses any account without
+ * the grant, and it is unreachable outside Development/Test — the environment this isolated stack runs.
  *
  * Two things are deliberately *not* asserted, because pinning them would pin the dice rather than the content:
  *
@@ -144,15 +139,22 @@ const ENCOUNTER_LOCATION = 'rootbound-cellars';
 const HIDDEN_LOCATION = 'collapsed-vault';
 const LOBBY_LOCATION = 'halrow-threshold';
 
+/**
+ * The map nodes the walk crosses, as the derived graph draws them.
+ *
+ * A door is one node named `Road to <destination>`: the way down from the Droveway is `Road to The Halrow`, and the
+ * way home is `Road to Varenmark`. The zone has no separate arrival node — its entry *is* the arrival location,
+ * which for the Halrow is the threshold the spec already calls the lobby.
+ */
 const MAP_NODES = {
 	townSquare: 'The Crestfall Square',
 	zoneGate: 'Road to The Droveway',
 	droveRoad: 'The Drove Road',
 	waypost: 'The Weathered Waypost',
-	descent: 'Descent into the Halrow',
+	descent: 'Road to The Halrow',
 	threshold: 'The Halrow Threshold',
 	cellars: 'The Rootbound Cellars',
-	regionReturn: 'Return to Varenmark',
+	regionReturn: 'Road to Varenmark',
 	crestfall: 'Crestfall'
 };
 
@@ -324,16 +326,16 @@ async function readPooledArchetype(sql: Sql, slug: string): Promise<PooledArchet
  *
  * @param request Playwright's API request context.
  * @param characterId Character to prepare.
- * @param token The session's short-lived game token, minted by the web app.
+ * @param devToken The setup account's game token — it holds `admin.debug`, which this endpoint requires.
  * @returns Nothing; the caller re-reads the level from the database.
  */
 async function prepareJourneyCharacter(
 	request: APIRequestContext,
 	characterId: string,
-	token: string
+	devToken: string
 ): Promise<void> {
 	const response = await request.post(`${apiBase}/api/dev/experience`, {
-		headers: { authorization: `Bearer ${token}` },
+		headers: { authorization: `Bearer ${devToken}` },
 		data: { characterId, amount: PREPARED_EXPERIENCE, source: 'A1 journey preparation' }
 	});
 
@@ -617,6 +619,7 @@ test.describe('A1 — The Halrow pools', () => {
 	test.setTimeout(600_000);
 
 	test('Crestfall Square → the-halrow → the Rootbound Cellars → a pool kill pays the imported reward → the Halrow Threshold', async ({
+		browser,
 		page,
 		request
 	}) => {
@@ -637,7 +640,9 @@ test.describe('A1 — The Halrow pools', () => {
 
 		// Raise the level through the server-side award a quest turn-in pays through, then reload the play route so
 		// the shell reads the prepared row from the server.
-		await prepareJourneyCharacter(request, characterId, await gameToken(page));
+		await withDevSetupToken(browser, (token) =>
+			prepareJourneyCharacter(request, characterId, token)
+		);
 		await page.goto(`/play/${characterId}`);
 		await expect(page.locator('.map-node-cell button').first()).toBeVisible({ timeout: 30_000 });
 
@@ -744,9 +749,9 @@ test.describe('A1 — The Halrow pools', () => {
 			expect(await walkTo(page, MAP_NODES.descent)).toBe(true);
 
 			// The zone's own map replaced the Droveway's: the replacement is the assertion that the exit node
-			// really crossed a map. Arrival's visible neighbours are the Threshold and, once its quest unlock is
-			// met, the hidden vault — so the walk down goes through the Threshold, which is also where this spec
-			// checks the exclusion before anything has had a chance to spawn.
+			// really crossed a map. A zone's entry location *is* its arrival node, and this zone's is the
+			// Threshold — so the crossing lands on it directly, which is also where this spec checks the
+			// exclusion before anything has had a chance to spawn.
 			expect(await walkTo(page, MAP_NODES.threshold)).toBe(true);
 			await expect(page.locator('button[aria-current="location"]')).toContainText(
 				'The Halrow Threshold'
@@ -909,7 +914,8 @@ test.describe('A1 — The Halrow pools', () => {
 			}
 
 			// ── And back, the way the journey came: out to Varenmark, then into Crestfall ─────────────
-			await walkTo(page, 'Arrival');
+			// The road home hangs off the zone's entry location (the threshold), and travel plans the route
+			// across the board from wherever the character stands — so the door is one walk, not two.
 			expect(await walkTo(page, MAP_NODES.regionReturn)).toBe(true);
 			expect(await walkTo(page, MAP_NODES.crestfall)).toBe(true);
 			expect(await walkTo(page, MAP_NODES.townSquare)).toBe(true);

@@ -77,9 +77,9 @@ Read from code, with the line that says so. Every rule below shaped the roster.
 `ZoneLocationsSeeder` marks 18 locations `IsTown = true` across five zones. Four are settlements; the fifth
 is the dev playground.
 
-| Zone | Level | Locations (`S` = SafeRespawn, `M` = HasMerchant) | NPCs here today |
+| Zone | Level | Locations (`S` = SafeRespawn, `M` = HasMerchant, `H` = IsHidden) | NPCs here today |
 |---|---|---|---|
-| `crestfall` | 0 | `crestfall-square` [S], `aurelian-market` [M], `hearthbound-inn`, `low-quarter` | 4 |
+| `crestfall` | 0 | `crestfall-square` [S], `aurelian-market` [M], `hearthbound-inn`, `low-quarter`, `first-light-camp` [SH] (tutorial, not `IsTown`) | 4 |
 | `aldenmere` | 5 | `ironhollow-keep` [SM], `aldenmere-marketplace` [M], `grey-cup` | 3 |
 | `tolvaren` | 10 | `tolvaren-harbour` [S], `cliff-road-market` [M], `saltcrow-inn` | 3 (+`dock-hand` at the harbour, §4.3) |
 | `skarhold` | 18 | `forge-quarter` [SM], `caldera-market` [M], `ashbrand-lodge` | 3 |
@@ -157,8 +157,9 @@ officer does instead of sitting one letter off a threshold. Edit distance: **4 f
 
 ### 4.1 Crestfall — the tally at the crossing
 
-Seeder facts: level 0, four locations, `crestfall-square` is `SafeRespawn`, `aurelian-market` is the merchant
-location. Zone prose: a crossroads market town where three old drove roads meet.
+Seeder facts: level 0, five locations. `crestfall-square` is the visible respawn point and `aurelian-market`
+is the merchant location. `first-light-camp` is the hidden tutorial start. It has `SafeRespawn`, no pool,
+no merchant and no `IsTown` trait. Zone prose: a crossroads market town where three old drove roads meet.
 
 **Placement: all four are `LocationNpcs` rows.** `crestfall-square` / `aurelian-market` / `hearthbound-inn` /
 `low-quarter` carry no `ActorPool` entry; `crestfall-square` is `SafeRespawn` and its pool stays empty.
@@ -479,11 +480,9 @@ stock needs an engine change.
 
 Both scripts are the design pass's own and are not checked in — they ran from the card's worker scratch
 directory, so the path is not portable. Their inputs are the seeders themselves.
-The output below is the record of the design pass, and two figures in it have moved since: `seeded
-placements: 3` was true at approval time and fourteen are seeded now, and the three seeded greeting rows
-are not the two it counts — both are re-parsed in the second block below (§8 carries the corrected
-totals). Everything else — the location list, the empty pools, the names, the barks — is still the claim
-being checked.
+The output below records the design pass, with the location and pool lines refreshed from the seeder.
+At approval time there were three seeded placements. The second block re-parses the placement and
+greeting counts (§8 carries the corrected totals).
 
 ```
 == slug pattern + collision ==
@@ -499,18 +498,18 @@ RESULT: PASS (0 failures)
 cluster, and every three-consonant run has a legal syllable split.
 
 ```
-locations parsed: 67   pools parsed: 37
+locations parsed: 68   pools parsed: 36
 IsTown locations: 18
 
-== settlements by zone (from the seeder, not from memory) ==
+== locations in settlement zones and IsTown playground fixtures (H = IsHidden) ==
   aldenmere    3  aldenmere-marketplace[M]  grey-cup[-]  ironhollow-keep[SM]
-  crestfall    4  aurelian-market[M]  crestfall-square[S]  hearthbound-inn[-]  low-quarter[-]
+  crestfall    5  aurelian-market[M]  crestfall-square[S]  first-light-camp[SH]  hearthbound-inn[-]  low-quarter[-]
   playground   5  playground-forge[-]  playground-npc-hall[-]  playground-shop[M]  playground-square[S]  playground-tavern[-]
   skarhold     3  ashbrand-lodge[-]  caldera-market[M]  forge-quarter[SM]
   tolvaren     3  cliff-road-market[M]  saltcrow-inn[-]  tolvaren-harbour[S]
 
 == all four documented settlements are real IsTown zones ==
-  OK crestfall: 4 locations
+  OK crestfall: 5 locations (4 IsTown)
   OK aldenmere: 3 locations
   OK tolvaren: 3 locations
   OK skarhold: 3 locations
@@ -601,9 +600,11 @@ shrine-keeper in any .cs: False
 `count_claims.py` — the two figures §8 was carrying stale (`13` placements and `2` greeting rows) against
 the seeders themselves. The row dump is trimmed; the totals are not.
 
+The seeder parse line below uses the refreshed location and pool counts.
+
 ```
 $ python3 check_placements.py
-seeder parse: 67 zone locations, 36 pooled locations, 47 archetype rows (34 hostile + 13 non-hostile), 5 dialogue rows
+seeder parse: 68 zone locations, 36 pooled locations, 47 archetype rows (34 hostile + 13 non-hostile), 5 dialogue rows
                dock-hand in seeders: False; shrine-keeper in seeders: False
 
 placement rows parsed from towns.md: 15
@@ -629,7 +630,7 @@ ok    shrine-keeper-greeting: 3 lines, longest 97 chars, max 2 sentence ends per
 RESULT: PASS (0 failures)
 ```
 
-`check_placements.py` — parses all 67 seeded `ZoneLocation` blocks and the `SpawnPools` dictionary, then
+`check_placements.py` — parses all seeded `ZoneLocation` blocks and the `SpawnPools` dictionary, then
 every placement row in this file: the slug pattern and uniqueness of both ids, that each new placement's
 zone + location is a seeded pair, that neither location is in `SpawnPools`, that the two archetypes are
 absent from `ArchetypeSeeder` and the two dialogue ids from `DialogueSeeder` (so `(new)` is true), that the

@@ -64,7 +64,7 @@ range is wider than their band.
 
 | Claim | Source | Verified how |
 |---|---|---|
-| 67 zone locations, 19 zones, their `MinLevel`/`MaxLevel`, `DangerLevel` and traits | `RealmEngine.Data/Seeders/ZoneLocationsSeeder.cs` | parsed the seeder's 67 `new ZoneLocation` blocks; every count below is a count over that parse |
+| Zone locations, their `MinLevel`/`MaxLevel`, `DangerLevel` and traits | `RealmEngine.Data/Seeders/ZoneLocationsSeeder.cs` | parsed the `new ZoneLocation` blocks and `SpawnPools`; see §5 for seeded coverage |
 | A pool is `IList<ActorPoolEntry>` on the location; entry weight is a relative integer; weight `<= 0` counts as 1 | `RealmEngine.Data/Entities/Content/ZoneLocation.cs:36`, `:94-101`, `Veldrath.Server/Features/Characters/Combat/ActorPoolResolver.cs:193-204` | read |
 | An empty pool spawns nothing, by design — no fallback archetype — but it does not suppress a location's **hostile** placements: those spawn on their own, exactly as placed, never topped up (a non-hostile placement is dropped with a warning) | `ActorPoolResolver.cs:86-92`, `:100-106`, `:111-115` | read |
 | A non-hostile pool entry is dropped from the roster with a warning | `ActorPoolResolver.cs:133-139` | read |
@@ -76,12 +76,9 @@ range is wider than their band.
 
 Three seed facts disagree with older design text. This document follows the seed:
 
-- **`SafeRespawn` is on 17 world locations, not the 13 the plan counts.**
-  `plans/content-seeding-pass.md:38` records 13; the seed carried the flag on 16 outside the playground
-  before 2026-11-20, and the amendments moved one (`scorched-battlefield` → `obsidian-grove`) and added
-  one (`ash-shrine`), so it is **17** now (18 with `playground-square`). Three the plan misses are
-  `forge-quarter`, `lava-bridge` and — until amendment 4 — `scorched-battlefield`. Trusting the plan's
-  list is exactly how a "safe" location ends up pooled, so §4 is built from the parse, not the plan.
+- **Read `SafeRespawn` from the seeder, not from the dated list in `plans/content-seeding-pass.md`.**
+  Amendment 4 moved the flag from `scorched-battlefield` to `obsidian-grove`; amendment 3 added it to
+  `ash-shrine`. The flag also keeps the hidden tutorial start `first-light-camp` out of the pools (§4).
 - **`plans/content-seeding-pass.md:71` lists `sunken-estate` as a hostile candidate.** The seeder marks it
   `SafeRespawn = true` (`ZoneLocationsSeeder.cs`, the `sunken-estate` block). It is excluded here; that plan
   line is stale.
@@ -189,12 +186,12 @@ occupies. Every adjacent entry is listed here: **22 sit above the entry band and
 | `bone-strand` | 13-18 | `gull-rider-brute` | 16-18 | 3 | +1 | yes |
 | `tidal-grotto` | 14-18 | `storm-harrower` | 16-18 | 3 | +1 | yes |
 
-Verification was a script over the two seeder files and this matrix's own data, not by eye: it parses all
-67 location blocks, every seeded archetype, the D1 roster and the 18 packs, then checks the rules above
+The design audit used a script over the two seeder files and this matrix's own data: it parsed the
+location blocks, every seeded archetype, the D1 roster and the 18 design files, then checked the rules above
 plus `SeededEncounterCoverageTests.Settlements_and_dungeon_lobbies_never_spawn_anything`,
 `….Every_other_location_can_spawn_something` and
 `….Every_pooled_archetype_exists_and_is_hostile` entry by entry, and
-proves the exclusion set equals town ∪ `SafeRespawn` ∪ lobby exactly. Result: `PROBLEMS: none`, with the
+proved the exclusion set equalled town ∪ `SafeRespawn` ∪ lobby at the time. Result: `PROBLEMS: none`, with the
 three `cinderling` zone-list deviations reported as warnings, not failures (§7).
 
 
@@ -239,16 +236,16 @@ each at a pooled location, so no row in this matrix has either shape.
 | `kaldrek-maw` | `fire-ancients-chamber` | 26–30 | b23-26 | `pyreling` 5, `cinderling` 3 | 2–4 | The chamber the fire-ancient is named after (d10). Its occupant is withheld from the pool until a uniqueness mechanism exists (D0 bosses / gap G7), so the room is guarded by the pyrelings that den in it. |
 | `kaldrek-maw` | `kaldreks-heart` | 28–30 | b27-30 | `maw-serpent` 6, `pyreling` 2 | 2–4 | The Maw's last room, quest-gated (d10). Amendment 5: `maw-serpent` (28–30) is in the room's own band and carries it at the weight `pyreling` held; `pyreling` stays as the one band-tolerant entry at weight 2, because it spawns at its `MinLevel` of 23 with no roll — a 23rd-level pyreling in a 28 room is the tolerance, so it is the rarest draw in the pool (1 in 4). |
 
-74 entries across 28 locations. 3 locations carry four entries, the rest two or three — after amendment 5
-every pooled location carries at least two (§7).
+The design has 74 entries across 28 locations. Three pools have four entries, and the rest have two
+or three. The seeder's starting weights and entries differ; §5 checks which locations are pooled.
 
-## 4. Exclusions — 26 locations that are empty on purpose
+## 4. Exclusions
 
-Every one of the 26 is mechanically justified by a trait, not by taste. The importer must write an empty
-pool for each, and a non-empty pool here is an error, not a preference. The list is the exact complement
-of §3: 28 pooled + 26 quiet = the seeder's 54 world locations.
+The quiet set is the union of locations with `IsTown = true`, `SafeRespawn = true` or
+`IsDungeon = false`. Each must have an empty pool. Outside the dev playground, this set is the
+exact complement of the pooled locations in §3. See §5 for the measured split.
 
-### Dungeon lobbies (5) — `IsDungeon = false` + `SafeRespawn`
+### Dungeon lobbies — `IsDungeon = false` + `SafeRespawn`
 
 | zone | location | level range | band | why it must stay empty |
 |---|---|---|---|---|
@@ -258,11 +255,12 @@ of §3: 28 pooled + 26 quiet = the seeder's 54 world locations.
 | `sunken-name` | `drowned-threshold` | 16–20 | b15-18 | Dungeon lobby (IsDungeon=false + SafeRespawn). |
 | `kaldrek-maw` | `maw-descent` | 26–30 | b23-26 | Dungeon lobby (IsDungeon=false + SafeRespawn). Kaldrek's Maw instance boundary. |
 
-### Respawn points and sanctuaries (11) — `SafeRespawn`
+### Respawn points and sanctuaries — `SafeRespawn`
 
 | zone | location | level range | band | why it must stay empty |
 |---|---|---|---|---|
 | `crestfall` | `crestfall-square` | 0+ | below b1-3 | SafeRespawn + IsTown. The Varenmark respawn point; respawning into hostiles is a death loop (plan §P0, SeededEncounterCoverageTests.cs:27-66). |
+| `crestfall` | `first-light-camp` | 0+ | below b1-3 | `SafeRespawn` keeps the hidden `IsTutorialStart` location unpooled. `crestfall-square` remains the visible respawn point. |
 | `the-droveway` | `weathered-waypost` | 1–4 | b1-3 | SafeRespawn. The Droveway respawn point; the wayfarer-elder is placed here as an NPC. |
 | `ashlen-wood` | `strangled-oak` | 2–5 | b1-3 | SafeRespawn + hidden (passive DC 5). A safe island inside a hostile wood — exactly where a player who fled needs it not to bite. |
 | `grevenmire` | `sunken-estate` | 3–6 | b1-3 | SafeRespawn. Respawn point inside Grevenmire; note the seed lists it as a candidate hostile location in plans/content-seeding-pass.md:71 — that line is stale. |
@@ -274,13 +272,13 @@ of §3: 28 pooled + 26 quiet = the seeder's 54 world locations.
 | `ashfields` | `obsidian-grove` | 20–25 | b19-22 | SafeRespawn since 2026-11-20 (amendment 4): the ashfields respawn point, moved here from `scorched-battlefield`. It is the node nearest the zone's arrival point, so it is what a dead character walks out of. |
 | `smoldering-reach` | `lava-bridge` | 24–26 | b23-26 | SafeRespawn + hidden (active DC 18). The only crossing to the Maw is also its respawn point. |
 
-### Keeper-only shrines (1) — `SafeRespawn` + the only population is an NPC
+### Keeper-only shrines — `SafeRespawn` + the only population is an NPC
 
 | zone | location | level range | band | why it must stay empty |
 |---|---|---|---|---|
-| `ashfields` | `ash-shrine` | 20–25 | b19-22 | SafeRespawn since 2026-11-20 (amendment 3): a keeper-only shrine is a rest point, not a spawn. Its only population is `shrine-keeper` — a `§` row in D1, and a **proposed** `LocationNpc` row (`ashfields-ash-shrine-keeper`, `towns.md` §4.5; not yet in `LocationNpcsSeeder`), never a pool entry. The exclusion rests on two traits rather than one: `SafeRespawn` and the NPC-only class below. It is also `IsHidden` + quest-unlocked, so the hidden-filtered zone query never offers it as the ashfields respawn anchor — that stays `obsidian-grove`. |
+| `ashfields` | `ash-shrine` | 20–25 | b19-22 | `SafeRespawn` keeps the shrine unpooled (amendment 3). It is listed separately because its only proposed population is `shrine-keeper`, a `LocationNpc` row (`ashfields-ash-shrine-keeper`, `towns.md` §4.5). The shrine is hidden and quest-unlocked, so the respawn query still chooses `obsidian-grove`. |
 
-### Settlements (9) — `IsTown`
+### Settlements — `IsTown`
 
 | zone | location | level range | band | why it must stay empty |
 |---|---|---|---|---|
@@ -294,10 +292,8 @@ of §3: 28 pooled + 26 quiet = the seeder's 54 world locations.
 | `skarhold` | `caldera-market` | 18+ | b15-18 | IsTown. Merchant location. |
 | `skarhold` | `ashbrand-lodge` | 18+ | b15-18 | IsTown. Inn. |
 
-9 locations are excluded by more than one trait at once (`crestfall-square` is both the town square and
-the respawn point; `ironhollow-keep`, `tolvaren-harbour`, `forge-quarter` likewise); each is counted once,
-under its strongest reason. The four classes add up to the 26: **5 lobbies + 11 sanctuaries + 1 shrine +
-9 settlements**.
+Each row is listed once. A lobby can also be `SafeRespawn`, and a respawn point can also be `IsTown`.
+`IsHidden` and `IsTutorialStart` do not independently exclude a location from the pool.
 
 ### The fourth exclusion class: "only population is an NPC"
 
@@ -317,12 +313,12 @@ gone, and the class says what its population is instead.
 
 ## 5. Coverage
 
-`locations` is the seeder's own per-zone count and `hostile` means "not excluded"; `pooled` must equal
-`hostile` in every zone, and does.
+These counts come from `ZoneLocationsSeeder.cs`. `Hostile` means outside the quiet set in §4;
+`pooled` counts locations with a `SpawnPools` entry. The two sets match in every seeded zone.
 
 | zone | region | locations | hostile | pooled | excluded |
 |---|---|---|---|---|---|
-| `crestfall` | varenmark | 4 | 0 | **0** | 4 |
+| `crestfall` | varenmark | 5 | 0 | **0** | 5 |
 | `the-droveway` | varenmark | 3 | 2 | **2** | 1 |
 | `ashlen-wood` | varenmark | 3 | 2 | **2** | 1 |
 | `grevenmire` | varenmark | 3 | 2 | **2** | 1 |
@@ -340,17 +336,14 @@ gone, and the class says what its population is instead.
 | `ashfields` | cinderplain | 3 | 1 | **1** | 2 |
 | `smoldering-reach` | cinderplain | 3 | 2 | **2** | 1 |
 | `kaldrek-maw` | cinderplain | 3 | 2 | **2** | 1 |
-| **18 world zones** | | **54** | **28** | **28** | **26** |
-| `playground` (dev-only, 19th zone) | — | 13 | — | 0 | 13 |
-| **total seeded locations** | | **67** | | | |
+| **18 world zones** | | **55** | **28** | **28** | **27** |
+| `playground` (dev-only) | — | 13 | 8 | 8 | 5 |
+| **19 seeded zones** | | **68** | **36** | **36** | **32** |
 
-`28 + 26 = 54` world locations, plus the 13 `playground` fixtures =
-**67**, which is the seeder's 67 (`ZoneLocationsSeeder.cs`, parsed block count).
-`playground` is a dev-only zone — `Zone.IsDevOnly` (`Veldrath.Server/Data/Entities/Zone.cs:42`), seeded
-with `IsDevOnly = true` in `Veldrath.Server/Data/Seeders/ApplicationDataSeeder.cs:98-99` and excluded from
-every public zone query (`ZoneRepository.cs:10-22`). Its eight token pools are
-e2e fixtures, not world content, and this matrix neither covers nor changes them. Every one of the 18
-world zones is fully accounted for: no hostile location is unpooled, no safe location is pooled.
+Every seeded location is either pooled or quiet. The seeded world pools contain 55 entries;
+§3 specifies the designed pools instead. `playground` is seeded with `IsDevOnly = true` in
+`Veldrath.Server/Data/Seeders/ApplicationDataSeeder.cs` and excluded from public zone queries.
+Its pools count toward seeded coverage but are out of scope for the design matrix.
 
 ## 6. Archetype coverage — every roster archetype gets a place
 
@@ -726,7 +719,7 @@ D5 ruling rather than a decision in this file: `ash-jack` and `forge-deserter` h
 - `game-context/budget.yaml` — the bands and the spawn/loot semantics these pools sit on (D0).
 - `docs/design/content/archetypes.md` — the roster, its bands, and each archetype's zones (D1).
 - `plans/content-seeding-pass.md` — the measured gaps; note the stale `sunken-estate` line at :71.
-- `docs/design/content/pools/*.yaml` — the machine-readable form of §3 and §4, 18 files in the design
+- `docs/design/content/pools/*.yaml` — the original machine-readable design for §3 and §4, 18 files in the design
   set; each zone's import pack is written beside it at `content/zonelocations/<zone>.yaml` (§8).
 - `Veldrath.Server.Tests/Features/SeededEncounterCoverageTests.cs` — the gate that proves this document.
 

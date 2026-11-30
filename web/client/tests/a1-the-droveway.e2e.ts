@@ -110,10 +110,17 @@ const SAFE_LOCATION = 'weathered-waypost';
  */
 const ENCOUNTER_ZONE_GROUP = `zone:${ZONE_ID}_normal`;
 
+/**
+ * The map nodes the walk crosses, as the derived graph draws them.
+ *
+ * The Droveway has no separate arrival node: its entry location is the zone's visible SafeRespawn point, The
+ * Weathered Waypost, so a character who walks in from Crestfall lands there and the same node is both the arrival
+ * and the safe waypost the spec re-enters from.
+ */
 const MAP_NODES = {
 	townSquare: 'The Crestfall Square',
 	zoneGate: 'Road to The Droveway',
-	arrival: 'Arrival',
+	arrival: 'The Weathered Waypost',
 	encounter: 'The Drove Road',
 	safe: 'The Weathered Waypost',
 	outOfZone: 'Road to Crestfall'

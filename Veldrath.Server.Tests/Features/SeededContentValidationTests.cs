@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using RealmEngine.Core.Features.Achievements.Services;
 using RealmEngine.Data.Entities;
 using RealmEngine.Data.Persistence;
 using RealmEngine.Data.Validation;
@@ -235,6 +236,178 @@ public class SeededContentValidationTests
             .ToList();
 
         errors.Should().BeEmpty("the seeded world must load: every dungeon escapable and every room reachable");
+    }
+
+    [Fact]
+    public async Task The_seeded_world_reports_only_the_dev_sandbox_warning()
+    {
+        // The map graph is derived from the connection rows now, so a zone board's entry is the visible location a
+        // character arrives on rather than an artificial arrival node. With the entry validated as a role, the
+        // derived world has exactly one warning left, and this test is the ratchet around it — any other warning,
+        // and any error, fails here:
+        //
+        // * `map_unreachable zone:playground`, once: the dev sandbox is entered by command and no board points at
+        //   it, which is the property `SeedAsync_LeavesTheDevSandboxUnreachableByWalking` pins. It appears only
+        //   when `liveMapIds` is supplied, the way the Foundry write path supplies it.
+        //
+        // There is deliberately no entry warning to allow: a Location may serve as the board entry, and every
+        // seeded board flags exactly the node it names.
+
+        await using var probe = new SeededContentProbe();
+        await using var content = await probe.CreateContextAsync();
+
+        var maps = await content.Maps
+            .Include(map => map.Nodes)
+            .Include(map => map.Edges)
+            .AsNoTracking()
+            .ToListAsync();
+
+        // Built exactly as MapEditorService builds it: every active map is a live map, so a live map no door reaches
+        // is reported. Without this set the guard would not see the configuration production validates in.
+        var liveMapIds = maps
+            .Where(map => map.IsActive)
+            .Select(map => map.Id)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var result = MapGraphValidator.ValidateWorld(
+            maps.Select(ToGraph).ToList(),
+            knownRegionSlugs: maps.Where(map => map.MapType == MapType.Region).Select(map => map.OwnerId)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase),
+            knownZoneSlugs: maps.Where(map => map.MapType == MapType.Zone).Select(map => map.OwnerId)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase),
+            knownLocationSlugs: (await content.ZoneLocations.AsNoTracking().Select(location => location.Slug).ToListAsync())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase),
+            liveMapIds: liveMapIds);
+
+        var errors = result.Issues
+            .Where(issue => issue.Severity == MapGraphValidationSeverity.Error)
+            .Select(issue => $"{issue.Code} [{issue.MapId}/{issue.NodeId}] {issue.Message}")
+            .ToList();
+
+        errors.Should().BeEmpty();
+
+        var warnings = result.Issues
+            .Where(issue => issue.Severity == MapGraphValidationSeverity.Warning)
+            .ToList();
+
+        warnings.Should().ContainSingle(
+            "the dev sandbox is the only live map no door reaches; every seeded board's entry role is valid");
+
+        warnings[0].Code.Should().Be("map_unreachable");
+        warnings[0].MapId.Should().Be("zone:playground");
+        result.Issues.Should().NotContain(
+            issue => issue.Code.StartsWith("entry_", StringComparison.Ordinal),
+            "no entry warning is expected now that a location may serve as the board entry");
+    }
+
+    [Fact]
+    public async Task The_seeded_world_gates_only_on_content_that_exists()
+    {
+        // A node gated on a key the content does not define is a door nobody can ever open. Nine of the seeded
+        // gates name a skill check (four active, five passive), which the check itself satisfies; the other ten
+        // name content a player has to earn — seven quests, one item, two achievements — and those are listed
+        // below. Achievements are code-declared, so their catalogue is the achievement set rather than a table.
+        // The list is a ratchet: authoring the content that satisfies a gate makes the gate resolvable, the
+        // reported set shrinks, and this test fails until the author deletes the line — which is the only way a
+        // gate stops being phantom. A new phantom gate fails for the same reason, one line short.
+        await using var probe = new SeededContentProbe();
+        await using var content = await probe.CreateContextAsync();
+
+        var maps = await content.Maps
+            .Include(map => map.Nodes)
+            .AsNoTracking()
+            .ToListAsync();
+
+        var knownUnlockKeys = new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["quest"] = (await content.Quests.AsNoTracking().Select(quest => quest.Slug).ToListAsync())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase),
+            ["item"] = (await content.Items.AsNoTracking().Select(item => item.Slug).ToListAsync())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase),
+            ["achievement"] = AchievementService.KnownIds,
+        };
+
+        var result = MapGraphValidator.ValidateWorld(maps.Select(ToGraph).ToList(), knownUnlockKeys: knownUnlockKeys);
+
+        var nodesById = maps
+            .SelectMany(map => map.Nodes)
+            .ToDictionary(node => node.Id, StringComparer.OrdinalIgnoreCase);
+
+        var unresolved = result.Issues
+            .Where(issue => issue.Code == "unlock_key_unknown")
+            .Select(issue => nodesById[issue.NodeId!])
+            .Select(node => $"{node.UnlockType}:{node.UnlockKey}")
+            .Order(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        unresolved.Should().Equal(
+            new[]
+            {
+                "achievement:dev-achieve",
+                "achievement:storm-watch-peak",
+                "item:skeleton-key",
+                "quest:ash-shrine",
+                "quest:collapsed-vault",
+                "quest:deepest-chamber",
+                "quest:dev-quest",
+                "quest:kaldreks-heart",
+                "quest:relic-chamber",
+                "quest:tidelocked-vault",
+            },
+            "authoring the content for one of these gates must delete its line here");
+    }
+
+    [Fact]
+    public async Task The_seeded_locations_gate_only_on_content_that_exists()
+    {
+        // The same ten phantom keys gate the locations behind those nodes: ZoneLocation.Traits carries the same
+        // UnlockType/UnlockKey pair, an unvalidated surface until now, and eleven seeded locations are hidden behind
+        // it. Ten are gated on content a player has to earn (seven quests, one item, two achievements); the eleventh
+        // is a skill check whose key (`perception`) is not content at all and must never be resolved.
+        //
+        // Interim, and stated rather than blessed: the grant hook still opens a hidden location when the cleared
+        // room's slug equals its UnlockKey (EfCoreZoneInstanceService), so these keys do open their doors today —
+        // through the room they name rather than the quest they claim. What is missing is the content the gate type
+        // promises, which is the follow-up card, so a warning and not an error is the right severity here.
+        //
+        // The list is a ratchet in both directions: authoring the content that satisfies one of these gates makes it
+        // resolve, the reported set shrinks, and this test fails until the line is deleted; a new unresolved gate
+        // fails because it is one line longer.
+        await using var probe = new SeededContentProbe();
+        await using var content = await probe.CreateContextAsync();
+
+        // Achievements are declared in code rather than seeded, so they are handed in explicitly. Leaving them out
+        // would not make the check stricter — it would skip every achievement gate, which is how
+        // achievement:storm-watch-peak stayed invisible one surface up.
+        var catalog = await ContentReferenceCatalog.LoadAsync(content, AchievementService.KnownIds);
+
+        var unresolved = new List<string>();
+        foreach (var location in await content.ZoneLocations.AsNoTracking().ToListAsync())
+        {
+            var warnings = new ZoneLocationValidator().Validate(location, catalog).Warnings;
+            if (warnings.Any(issue => issue.Rule == ContentRules.UnlockKeyUnknown))
+            {
+                unresolved.Add($"{location.Traits.UnlockType}:{location.Traits.UnlockKey}");
+            }
+        }
+
+        unresolved.Sort(StringComparer.OrdinalIgnoreCase);
+
+        unresolved.Should().Equal(
+            new[]
+            {
+                "achievement:dev-achieve",
+                "achievement:storm-watch-peak",
+                "item:skeleton-key",
+                "quest:ash-shrine",
+                "quest:collapsed-vault",
+                "quest:deepest-chamber",
+                "quest:dev-quest",
+                "quest:kaldreks-heart",
+                "quest:relic-chamber",
+                "quest:tidelocked-vault",
+            },
+            "authoring the content for one of these location gates must delete its line here");
     }
 
     [Fact]

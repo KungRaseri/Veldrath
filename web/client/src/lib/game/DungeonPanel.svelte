@@ -10,7 +10,7 @@
 		dungeonRooms(
 			session.map,
 			session.currentNodeId,
-			session.adjacentNodeIds,
+			session.reachableNodeIds,
 			session.clearedLocations
 		)
 	);
@@ -83,7 +83,7 @@
 							<Undo2 size={13} aria-hidden="true" />
 							Enter room
 						</button>
-					{:else if room.isAdjacent}
+					{:else if room.isReachable}
 						<button
 							class="btn preset-tonal-surface px-2 py-1 text-xs"
 							type="button"

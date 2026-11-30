@@ -7,13 +7,14 @@
 		map,
 		currentNodeId,
 		selectedNodeId,
-		adjacentNodeIds = [],
+		reachableNodeIds = [],
 		onSelect
 	}: {
 		map: MapGraph;
 		currentNodeId: string | null;
 		selectedNodeId: string | null;
-		adjacentNodeIds?: string[];
+		/** Nodes the server says travel can reach from the current one; anything else is drawn as only known. */
+		reachableNodeIds?: string[];
 		onSelect: (nodeId: string) => void;
 	} = $props();
 
@@ -75,7 +76,7 @@
 			{#if node}
 				{@const isCurrent = node.id === currentNodeId}
 				{@const isSelected = node.id === selectedNodeId}
-				{@const isReachable = adjacentNodeIds.includes(node.id)}
+				{@const isReachable = reachableNodeIds.includes(node.id)}
 				<div
 					style:grid-column={placement.x + 1}
 					style:grid-row={placement.y + 1}

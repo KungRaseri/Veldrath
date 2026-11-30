@@ -541,15 +541,19 @@ describe('GameSession map and location events', () => {
 		expect(session.chat.at(-1)?.message).toBe('You have respawned.');
 	});
 
-	it('reloads the map only when travel moved between maps', async () => {
+	it('re-reads the map after every walk, because reachability moves with the character', async () => {
 		await connected();
+		const reads = () => hub.invocations.filter((call) => call.method === 'GetMapGraph').length;
 
 		hub.emit('NodeTraveled', { success: true, mapChanged: false, nodeId: 'market' });
-		expect(hub.lastCall('GetMapGraph')).toBeUndefined();
-
-		hub.emit('NodeTraveled', { success: true, mapChanged: true, nodeId: 'dock' });
 		await flush();
+		expect(reads()).toBe(1);
 		expect(hub.lastCall('GetMapGraph')).toEqual([null]);
+
+		hub.emit('NodeTraveled', { success: true, mapChanged: true, mapId: 'map-2', nodeId: 'dock' });
+		await flush();
+		expect(reads()).toBe(2);
+		expect(hub.lastCall('GetMapGraph')).toEqual(['map-2']);
 	});
 
 	it('re-reads the map after a respawn so the node the server moved is the one drawn', async () => {
@@ -749,6 +753,22 @@ describe('GameSession quest events', () => {
 
 		expect(session.quests).toEqual(current);
 		expect(session.questTurnInToast).toEqual({ slug: 'rats', gold: 5, xp: 10 });
+	});
+
+	it('names the item rewards on the turn-in announcement', async () => {
+		const session = await connected();
+
+		hub.emit('QuestTurnedIn', {
+			slug: 'gather-mushrooms',
+			goldReward: 15,
+			xpReward: 75,
+			rewards: [{ itemRef: 'health-potion', quantity: 3 }],
+			quests: []
+		});
+
+		expect(session.chat.at(-1)?.message).toBe(
+			'Quest complete: gather-mushrooms (+15 gold, +75 XP). You also receive 3 × health-potion.'
+		);
 	});
 
 	it('announces only quests and objectives that changed since the last snapshot', async () => {

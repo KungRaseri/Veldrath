@@ -5,6 +5,12 @@ using RealmEngine.Data.Persistence;
 namespace RealmEngine.Data.Seeders;
 
 /// <summary>Seeds baseline <see cref="Quest"/> rows into <see cref="ContentDbContext"/>.</summary>
+/// <remarks>
+/// No quest authors a reputation reward. The Veldrath character has no reputation store — the engine's
+/// <c>FactionReputations</c> live on a save game the server never persists — so a seeded value would promise a
+/// currency no runtime path can pay. <see cref="Validation.Content.QuestValidator"/> warns about any authored
+/// reputation reward for the same reason; put the values back when a reputation store exists.
+/// </remarks>
 public static class QuestsSeeder
 {
     /// <summary>Seeds all quest rows (idempotent).</summary>
@@ -20,6 +26,60 @@ public static class QuestsSeeder
 
     private static Quest[] GetAllQuests(DateTimeOffset now) =>
     [
+            // Tutorial quest. Auto-accepted on first login by PrepareTutorialHubCommand, which reads the slug from
+            // Tutorial:TutorialQuestSlug; the character is placed at the camp and this quest is the walk into town.
+            // No combat objective on purpose: the tutorial ends before the player has a weapon, so the one step is a
+            // conversation. It is a `talk` objective because that is the step the shipped client can actually finish:
+            // `TalkToNpc` advances `talk:<archetype slug>` (GameHub, called from the conversation panel), while a
+            // `visit` objective is advanced only by `NavigateToLocation` — an RPC the web client never calls, because
+            // zone locations move through the map graph. `wayfarer-elder` is the person placed in the square, so the
+            // step and the place agree.
+            new Quest
+            {
+                Slug         = "first-steps",
+                TypeKey      = "story",
+                DisplayName  = "First Steps",
+                RarityWeight = 100,
+                MinLevel     = 1,
+                IsActive     = true,
+                Version      = 1,
+                UpdatedAt    = now,
+                Stats = new QuestStats
+                {
+                    XpReward   = 50,
+                    GoldReward = 10,
+                },
+                Traits = new QuestTraits
+                {
+                    Repeatable            = false,
+                    MainStory             = true,
+                    Timed                 = false,
+                    GroupQuest            = false,
+                    HiddenUntilDiscovered = false,
+                },
+                Objectives = new QuestObjectives
+                {
+                    Items =
+                    [
+                        new QuestObjective
+                        {
+                            Type        = "talk",
+                            Target      = "wayfarer-elder",
+                            Quantity    = 1,
+                            Description = "Follow the road down into the square and speak with the old wayfarer waiting there.",
+                        },
+                    ],
+                },
+                Rewards = new QuestRewards
+                {
+                    Items =
+                    [
+                        new QuestReward { Type = "xp",   Amount = 50 },
+                        new QuestReward { Type = "gold", Amount = 10 },
+                    ],
+                },
+            },
+
             // Combat quest
             new Quest
             {
@@ -33,9 +93,8 @@ public static class QuestsSeeder
                 UpdatedAt    = now,
                 Stats = new QuestStats
                 {
-                    XpReward         = 150,
-                    GoldReward       = 30,
-                    ReputationReward = 10,
+                    XpReward   = 150,
+                    GoldReward = 30,
                 },
                 Traits = new QuestTraits
                 {
@@ -83,9 +142,8 @@ public static class QuestsSeeder
                 UpdatedAt    = now,
                 Stats = new QuestStats
                 {
-                    XpReward         = 75,
-                    GoldReward       = 15,
-                    ReputationReward = 5,
+                    XpReward   = 75,
+                    GoldReward = 15,
                 },
                 Traits = new QuestTraits
                 {
@@ -114,7 +172,7 @@ public static class QuestsSeeder
                     [
                         new QuestReward { Type = "xp",   Amount = 75  },
                         new QuestReward { Type = "gold", Amount = 15  },
-                        new QuestReward { Type = "item", ItemDomain = "items/general", ItemSlug = "health-potion", Amount = 3 },
+                        new QuestReward { Type = "item", ItemDomain = "items/general", ItemSlug = "health-potion", Quantity = 3 },
                     ],
                 },
             },
@@ -132,9 +190,8 @@ public static class QuestsSeeder
                 UpdatedAt    = now,
                 Stats = new QuestStats
                 {
-                    XpReward         = 400,
-                    GoldReward       = 80,
-                    ReputationReward = 25,
+                    XpReward   = 400,
+                    GoldReward = 80,
                 },
                 Traits = new QuestTraits
                 {
@@ -177,7 +234,6 @@ public static class QuestsSeeder
                     [
                         new QuestReward { Type = "xp",   Amount = 400 },
                         new QuestReward { Type = "gold", Amount = 80  },
-                        new QuestReward { Type = "reputation", Amount = 25 },
                     ],
                 },
             }
