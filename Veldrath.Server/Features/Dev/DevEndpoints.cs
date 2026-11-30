@@ -1,3 +1,4 @@
+using System.Text.Json;
 using MediatR;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
@@ -10,6 +11,7 @@ using Veldrath.Server.Data.Entities;
 using Veldrath.Server.Data.Repositories;
 using Veldrath.Server.Features.Auth;
 using Veldrath.Server.Features.LevelUp;
+using Veldrath.Server.Features.Quest;
 
 namespace Veldrath.Server.Features.Dev;
 
@@ -128,6 +130,14 @@ public static class DevEndpoints
                 character.CurrentZoneLocationSlug = null; // clear location within zone on teleport
             }
 
+            // The tutorial handoff runs on every login of a character that has not started it
+            // (`GameHub.SelectCharacter` → `PrepareTutorialHubCommand`) and stages that character on the tutorial start
+            // location. A teleport is an explicit placement by an operator, so without the handoff's own one-time
+            // marker this endpoint would be silently undone by the very login it is preparing for: the character walks
+            // in at First Light Camp instead of the zone it was moved to, and the map the caller was moved for never
+            // appears. Recording the handoff is what makes "teleport this character to X" hold on the next login.
+            character.Attributes = MarkTutorialHandedOff(character.Attributes);
+
             await db.SaveChangesAsync();
 
             return Results.Ok(new TeleportResult(character.Id, zone.Id, zone.Name, character.CurrentZoneLocationSlug));
@@ -163,6 +173,38 @@ public static class DevEndpoints
 
     private static ZoneLocationDto ToLocationDto(ZoneLocationEntry e) =>
         new(e.Slug, e.DisplayName, e.TypeKey, e.ZoneId, e.RarityWeight, e.MinLevel, e.MaxLevel, e.IsHidden);
+
+    /// <summary>
+    /// Records the tutorial handoff's one-time marker on the character's attribute blob.
+    /// </summary>
+    /// <remarks>
+    /// The marker is the same key <see cref="PrepareTutorialHubCommandHandler.StartedAttributeKey"/> reads, written in
+    /// the same <c>Dictionary&lt;string,int&gt;</c> shape the handoff parses, so the two cannot drift into disagreeing
+    /// about what "already onboarded" means. A blob that is absent, empty or malformed is replaced rather than
+    /// rejected: the teleport is the operation being performed, and a broken attributes blob is not a reason to refuse
+    /// it.
+    /// </remarks>
+    /// <param name="blob">Raw attributes blob as the character row holds it.</param>
+    /// <returns>The blob with the handoff marker set.</returns>
+    private static string MarkTutorialHandedOff(string? blob)
+    {
+        var attrs = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        if (!string.IsNullOrWhiteSpace(blob) && blob != "{}")
+        {
+            try
+            {
+                attrs = JsonSerializer.Deserialize<Dictionary<string, int>>(blob) ?? attrs;
+            }
+            catch (JsonException)
+            {
+                // A malformed blob comes back as the marker alone; the character keeps playing either way.
+            }
+        }
+
+        attrs[PrepareTutorialHubCommandHandler.StartedAttributeKey] = 1;
+        return JsonSerializer.Serialize(attrs);
+    }
 
     private static bool IsDevEnvironment(IWebHostEnvironment env) =>
         env.IsDevelopment() || env.IsEnvironment("Test");

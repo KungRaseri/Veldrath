@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text.Json;
+using MediatR;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -12,6 +13,7 @@ using Veldrath.Server.Data.Entities;
 using Veldrath.Server.Features.Auth;
 using Veldrath.Server.Features.Dev;
 using Veldrath.Server.Features.LevelUp;
+using Veldrath.Server.Features.Quest;
 using Veldrath.Server.Tests.Infrastructure;
 
 namespace Veldrath.Server.Tests.Features;
@@ -258,6 +260,37 @@ public class DevEndpointTests(WebAppFactory factory)
         var characters = await _client.GetFromJsonAsync<CharacterDto[]>("/api/characters");
         var character = characters!.Single(c => c.Id == characterId);
         character.CurrentZoneId.Should().Be("playground");
+    }
+
+    /// <summary>
+    /// A teleport survives the next login: the tutorial handoff must not stage the character back at the camp.
+    /// </summary>
+    /// <remarks>
+    /// <c>GameHub.SelectCharacter</c> runs the tutorial handoff on every login of a character that has not started it,
+    /// and that handoff places the character on the tutorial start location. A dev teleport is an explicit operator
+    /// placement, so it records the handoff's marker; without it the next login reverts the move and a caller that
+    /// teleported a character in order to test a zone is handed a character standing in Crestfall. The assertion is
+    /// the handoff's own outcome rather than the blob alone: a second run must skip and leave the teleported zone.
+    /// </remarks>
+    [Fact]
+    public async Task Teleport_SurvivesTheTutorialHandoffOnTheNextLogin()
+    {
+        var (token, characterId) = await RegisterWithCharacterAsync("DevTeleport_Tutorial");
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        var teleport = await _client.PostAsJsonAsync("/api/dev/teleport",
+            new { CharacterId = characterId, ZoneId = "the-droveway" });
+        teleport.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        using var scope = factory.Services.CreateScope();
+        var mediator = scope.ServiceProvider.GetRequiredService<ISender>();
+        var tutorial = await mediator.Send(new PrepareTutorialHubCommand(characterId));
+
+        tutorial.Skipped.Should().BeTrue("a character an operator has placed has already been onboarded");
+        tutorial.Placed.Should().BeFalse();
+
+        var characters = await _client.GetFromJsonAsync<CharacterDto[]>("/api/characters");
+        characters!.Single(c => c.Id == characterId).CurrentZoneId.Should().Be("the-droveway");
     }
 
     // ─── POST /api/dev/experience ────────────────────────────────────────────
