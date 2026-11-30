@@ -6,6 +6,7 @@
 > **Related:** [Brand guide](brand-guide.md) for what the mark is and how it may be used ·
 > [Asset inventory](asset-inventory.md) for the current file-by-file status ·
 > [Design system](../design-system.md) for tokens and components.
+> **Cartography:** [Cartography assets](cartography-assets.md) for the Wonderdraft pack and map-specific exports.
 
 ---
 
