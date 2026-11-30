@@ -160,14 +160,21 @@ const ENCOUNTER_LOCATION = 'mire-crossing';
 const HIDDEN_LOCATION = 'bone-hollow';
 const SAFE_LOCATION = 'sunken-estate';
 
+/**
+ * The map nodes the walk crosses, as the derived graph draws them.
+ *
+ * Every door a connection row declares is one node named `Road to <destination>` — the derivation names it from the
+ * zone or region it leads to, not from the hand-authored content the map used to carry. So the Ashlen Wood's road
+ * into Grevenmire is `Road to Grevenmire`, and the road back is `Road to The Ashlen Wood`.
+ */
 const MAP_NODES = {
 	townSquare: 'The Crestfall Square',
 	woodGate: 'Road to The Ashlen Wood',
 	oldClearing: 'The Old Clearing',
-	zoneGate: 'Path to Grevenmire',
+	zoneGate: 'Road to Grevenmire',
 	encounter: 'The Mire Crossing',
 	safe: 'The Sunken Estate',
-	zoneExit: 'Track to Ashlen Wood',
+	zoneExit: 'Road to The Ashlen Wood',
 	homeGate: 'Road to Crestfall'
 };
 
