@@ -478,10 +478,11 @@ onto the Pale Moor and one straight into the Barrow Deeps, both leaving from the
 the long through-route, and it is the only zone that carries two region rows: the coast road leaves the
 Ashveil Highlands for the **Saltcliff region board**, and the row home from the same highlands goes to the
 **Greymoor board**. Neither door walks into a zone — a region door opens the target's board, and the zone you
-want is a marker one hop away on it. So the Ashveil Highlands lands you beside Saltcliff's zone markers, not
-inside the Saltcliff Heights; walking onto the Heights marker there is what puts you on the Heights' board, at
-the Clifftop Ruins. Visually, the Pale Moor is where the continent's mass meets the sea's edge, even though
-the cliffs technically belong to Saltcliff.
+want is a marker reached by walking that board's chain (only the first marker is one hop from the entry). So
+the Ashveil Highlands lands you on Saltcliff's board beside its chain of zone markers, not inside the
+Saltcliff Heights; walking the chain to the Heights marker is what puts you on the Heights' board, at the
+Clifftop Ruins. Visually, the Pale Moor is where the continent's mass meets the sea's edge, even though the
+cliffs technically belong to Saltcliff.
 
 ### 5.4 Interior seams
 
@@ -723,13 +724,15 @@ volcanic region read as terrain instead of texture.
 | **The Maw** | Dungeon | 26 | The vent complex. Fire-bound ancient; final test. The end of the world. |
 
 **Topology note.** This region is the cleanest chain in the game: Skarhold → Ashfields → Smoldering Reach →
-The Maw, one hop at a time, with a row each way for every hop. Both of the Ashfields' zone roads — back to
-Skarhold and on to the Smoldering Reach — start at the **Scorched Battlefield**, and so does the region row to
-Greymoor, so the battlefield is a wilderness junction rather than a town gate. It is not unique in leaving a
-region from wilderness: Varenmark's road north leaves the Droveway's Weathered Waypost, and Greymoor's coast
-road leaves the Pale Moor. Draw it as a road that starts in a city, crosses an emptiness, enters a maze, and
-ends in a hole. No loops, no second route, no way around. That is intentional and it should be visible on the
-map.
+The Maw, one hop at a time. Skarhold ↔ Ashfields and Smoldering Reach ↔ The Maw each carry a seeded row in
+both directions; **the middle hop, Ashfields → Smoldering Reach, is one-way** — no row comes back, so it is
+one of the six one-way zone rows §9 lists, and a character returns the way every zone does, by its own home
+door. Both of the Ashfields' zone roads — back to Skarhold and on to the Smoldering Reach — start at the
+**Scorched Battlefield**, and so does the region row to Greymoor, so the battlefield is a wilderness junction
+rather than a town gate. It is not unique in leaving a region from wilderness: Varenmark's road north leaves
+the Droveway's Weathered Waypost, and Greymoor's coast road leaves the Pale Moor. Draw it as a road that
+starts in a city, crosses an emptiness, enters a maze, and ends in a hole. No loops, no second route, no way
+around. That is intentional and it should be visible on the map.
 
 ### 7.4 Interior seams
 
@@ -798,9 +801,11 @@ isn't.*
 
 ### 8.1 Blend recipes — the transitions themselves
 
-Biome blending is where a regional map either becomes a world or stays a patchwork. Each real border needs a
-**transition band**, not a line; each pair that does not exist needs something stranger — a deliberate barrier.
-There are three of the first and two of the second.
+Biome blending is where a regional map either becomes a world or stays a patchwork. Each seeded border needs a
+**transition band**, not a line. Of the six possible region pairs, three do not exist (`RegionConnections`
+carries three links — §2.1); two of those share a frontier on the map and need something stranger, a
+**deliberate barrier**, and the third, Varenmark–Cinderplain, never touches at all, so there is no frontier
+there to draw. **Three transition bands, two barriers.**
 
 **Varenmark → Greymoor (surface, west side).**
 Width ~10–15 km. Farmland does not stop; it **thins**. Hedgerows become broken walls. Dry-stone walls
@@ -954,8 +959,9 @@ the thin escarpment falls; and in Cinderplain, *heat* features in place of water
 farmland → old-growth wood → bog/mire → acid grassland → blanket bog and heather → coastal heath →
 intertidal flat → ash plain → basalt lava → sulphur crust.
 
-**Step 6 — Transition bands.** Paint the five blends from §8.1 as bands, not lines. This is the step
-that most maps skip and the one that makes a world read as a place.
+**Step 6 — Transition bands.** Paint the three transition bands from §8.1 as bands, not lines. The two
+no-crossing pairs §8.1 also covers are barriers, not blends — draw them as hard separations, never as
+gradients. This is the step that most maps skip and the one that makes a world read as a place.
 
 **Step 7 — Zone-scale landmarks.** Each zone gets one silhouette feature you can recognise at a glance:
 
