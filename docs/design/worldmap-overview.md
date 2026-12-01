@@ -29,12 +29,15 @@ zone's board, `ToRegionId` onto a region board), one marker per playable zone on
 home door per zone from `Zone.RegionId`.
 
 On the checked-in seed that is **68 active locations, 18 zone markers, 4 region nodes and 57 doors** — 147
-nodes and 198 edges in total. The connection table holds **134 traversable rows**: 99 walks, 26 doors onto a
-zone and 9 onto a region (three of the nine are a zone's own region, which the graph also derives from
-`Zone.RegionId`). Those rows produce 134 edges; the region boards' marker chains add 36, the six cross-region
-rows put a further 12 border edges on the boards, and 16 zones get a home door with no row behind it. So a
-road no row declares does not exist on the map, and a road this document asks the mapmaker to draw is either a
-row or explicitly a proposal.
+nodes and 198 edges in total. The 57 doors compose as **26 zone doors** (one per distinct destination zone a
+row names), **six region doors on zone boards and six portal nodes on the region boards they cross to** (each
+of the six cross-region rows puts a door on both ends of its border), and **19 home doors** (one per zone, from
+`Zone.RegionId` — the dev sandbox included). The connection table holds **134 traversable rows**: 99 walks, 26
+doors onto a zone and 9 onto a region (three of the nine name a zone's own region, whose door the column
+already derives). Those rows produce 134 edges; the region boards' marker chains add 36, the six cross-region
+rows put a further 12 border edges on the boards, and 16 zones get a home door with no row behind it. So a road
+no row declares does not exist on the map, and a road this document asks the mapmaker to draw is either a row
+or explicitly a proposal.
 
 **The caveat.** The board layout is a **UI layout, not geography**. A zone board places its locations on one
 ring around the zone node; a region board chains its zone markers in slug order, because a node may carry only
@@ -238,9 +241,10 @@ you two river systems and one rule for placing them:
   anywhere fast — it is a sump. Draw it as a basin with no clear outlet, threaded by standing water
   and half-submerged ruins. Where a river must exist, let it braid and vanish into the fen rather
   than cut a clean channel to the sea.
-- **The eastern shoulder has no rivers at all.** It is a fog-bound ridge; water sheets off it. This
-  is why the road to Saltcliff is the only crossing, and why it is remembered as "the Weathered
-  Waypost" rather than "the Waypost bridge."
+- **The eastern shoulder has no rivers at all.** It is a fog-bound ridge; water sheets off it. The one
+  road over it is the coast road out of the Pale Moor at the Ashveil Highlands (§8.1), which is why
+  the crossing is remembered as a high pass rather than as a bridge. The Weathered Waypost is a
+  different crossing, on the moor's western side: the Droveway's climb up out of Varenmark.
 
 ### 3.3 Coastline
 
@@ -883,14 +887,16 @@ promises a road back to the zone it came from. A character leaves by the zone's 
 every zone derives from `Zone.RegionId`. Draw them as one-way roads and let the map not promise a return the
 graph cannot offer.
 
-**Region rows.** Nine rows name a region instead of a zone. Six of them cross a border and are the named seam
-sites of §8: `weathered-waypost` → the Greymoor board, `ironhollow-keep` → the Varenmark board,
-`ashveil-highlands` → the Saltcliff board and → the Greymoor board, `scorched-battlefield` → the Greymoor board,
-`ancestor-vault` → the Cinderplain board and `drowned-threshold` → the Greymoor board. Each cross-region row
-puts a door on its own zone's board *and* an exit on its region's board, so the border is walkable from both
-sides of the map change. The other three — `crestfall-square` → Varenmark, `ashveil-highlands` → Greymoor,
-`cliff-road-market` → Saltcliff — only name the zone's own region; the graph would derive that door from
-`Zone.RegionId` regardless, and the remaining 16 zones get exactly that derived door with no row at all.
+**Region rows.** Nine rows name a region instead of a zone, and only six of them cross a border — the six named
+seam sites of §8: `weathered-waypost` → the Greymoor board, `ironhollow-keep` → the Varenmark board,
+`ashveil-highlands` → the Saltcliff board, `scorched-battlefield` → the Greymoor board, `ancestor-vault` → the
+Cinderplain board and `drowned-threshold` → the Greymoor board. Each cross-region row puts a door on its own
+zone's board *and* a portal on its region's board, so the border is walkable from both sides of the map change.
+The remaining three rows name the zone's own region and are a road home: `crestfall-square` → Varenmark,
+`ashveil-highlands` → Greymoor and `cliff-road-market` → Saltcliff. Ashveil Highlands, in the Pale Moor, carries
+one row of each kind — the coast crossing to Saltcliff and the moor's own road back to Greymoor — so the nine
+rows sit on eight locations and seven of them are on the six seam sites. The graph derives that road home from
+`Zone.RegionId` regardless, so the sixteen zones without a row of their own get exactly that derived door.
 
 ### 9.1 What the shape looks like, abstracted
 
