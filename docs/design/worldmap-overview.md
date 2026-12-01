@@ -89,14 +89,15 @@ its neighbour, and in what order to paint, which is what a shape-first pass in W
 them is an export instruction and none of them adds a colour to the palette.
 
 The production palette belongs to [`cartography-assets.md`](cartography-assets.md), which is the authority
-for every asset this map is built from, and its rules apply here unchanged: the palette is locked; dark land
-and water dominate and gold carries legibility; there is no green, teal or other off-palette colour; red is
-an optional emitted marker and off by default; and each region's land and water pair is fixed by that spec's
-theme table — Varenmark `background/bg-3` / `background/bg-0`, Greymoor `background/bg-4` / `background/bg-1`,
-Saltcliff `background/bg-2` / `background/bg-deeper`, Cinderplain `background/bg-2` / `background/bg-0`. So a
-recipe's "base fill" is that region's pair, and the words around it describe where the ground gets lighter,
-darker, more broken or more open inside it. Draw the kit's terrain stamps, travel symbols and path ribbons in
-that locked palette; do not recolour them to match a sentence here.
+for every asset this map is built from, and its rules apply here unchanged: the palette is locked; a map is a
+light field inside a dark frame, with sand ground, slate water and ink linework; gold is kept to the frame and
+furniture; there is no green, teal or other off-palette colour; red is an optional emitted marker and off by
+default; and each region's land and water pair is fixed by that spec's theme table — Varenmark
+`map/map-sand` / `map/map-slate`, Greymoor `map/map-sand-shade` / `map/map-slate`, Saltcliff `map/map-sand` /
+`map/map-slate-deep`, Cinderplain `map/map-sand-shade` / `map/map-slate-deep`. So a recipe's "base fill" is
+that region's pair — the sand every map starts as — and the words around it say what to brush over that base
+and where. Draw the kit's terrain stamps, travel symbols and path ribbons in that locked palette; do not
+recolour them to match a sentence here.
 
 ---
 

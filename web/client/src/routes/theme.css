@@ -1,6 +1,7 @@
 /* Veldrath design system tokens (VDS) + Skeleton v5 theme.
    Palette source of truth: docs/design-system.md §8.1 and the former
-   VeldrathTheme.cs "Crimson Seal / Emberfall / Gold" dark theme. */
+   VeldrathTheme.cs "Crimson Seal / Emberfall / Gold" dark theme.
+   The map group (§3.15) is the light cartography field and is not a UI surface. */
 
 :root {
 	/* Background layers */
@@ -10,6 +11,13 @@
 	--vds-bg-2: #1c1d2b;
 	--vds-bg-3: #262736;
 	--vds-bg-4: #2e2f42;
+
+	/* Map field — light cartography sheet, the inverse of the UI ladder */
+	--vds-map-paper: #f0e4c8;
+	--vds-map-sand: #cbb27b;
+	--vds-map-sand-shade: #b49d68;
+	--vds-map-slate: #6e8494;
+	--vds-map-slate-deep: #5f7486;
 
 	/* Primary accent — Crimson Seal */
 	--vds-seal-light: #e05545;
