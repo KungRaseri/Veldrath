@@ -20,19 +20,22 @@ Draw strictly top-down and orthographic, north up. Ridges are planform creases, 
 
 Interpret the brand’s upper-edge key as **0° azimuth clockwise from screen north** (right is 90°). Point incised or directional detail towards the top edge. Deliver albedo only: no baked highlights, shadows, glow, lighting gradients, edge blending, coast paint or neighbouring terrain colours. Do not mirror or rotate directional stamps, including during scatter. Preserve their centre. A theme can change tint, not the 12-o’clock key; Greymoor’s illustration exception does not apply to maps.
 
-The palette is locked. Brand proportions are a composition reference, not a per-image quota: roughly 60–70% blackened steel and basalt, 20–30% aged gold, and 5–10% ember where emissive. On maps, dark land and water dominate and gold carries legibility. Red is optional for an emitted marker, off by default and absent from Tier 1. Do not add green, teal or other off-palette colours.
+The palette is locked. A map is a light field inside a dark frame: sand ground, slate water, ink linework, and gold kept to the frame and furniture. Brand proportions are a composition reference, not a per-image quota. On the field, ink carries legibility — `background/bg-1` is 8.8:1 on sand and 4.7:1 on water — because `gold/gold` is 1.1:1 on sand and cannot separate from it. Red is optional for an emitted marker, off by default and absent from Tier 1. Do not add green, teal or other off-palette colours.
 
 | Role | Locked tokens |
 |---|---|
-| Dark ground range | `background/bg-deeper` `#080910`, `background/bg-0` `#0c0d13`, `background/bg-1` `#14151f`, `background/bg-2` `#1c1d2b`, `background/bg-3` `#262736`, `background/bg-4` `#2e2f42` |
-| Aged gold | `gold/gold-dark` `#a68a2e`, `gold/gold` `#c9a84c`, `gold/gold-light` `#d4b96a` |
+| Land | `map/map-sand` `#cbb27b`, `map/map-sand-shade` `#b49d68` |
+| Water | `map/map-slate` `#6e8494`, `map/map-slate-deep` `#5f7486` |
+| Sheet | `map/map-paper` `#f0e4c8` (label halo, cartouche title area) |
+| Ink | `background/bg-1` `#14151f` (linework, glyph mass, map text) |
+| Dark surround | `background/bg-deeper` `#080910`, `background/bg-0` `#0c0d13` (frame and brass setting) |
+| Aged gold | `gold/gold-dark` `#a68a2e`, `gold/gold` `#c9a84c`, `gold/gold-light` `#d4b96a` (frame and furniture only) |
 | Emissive only | `seal/seal-dark` `#8c2018`, `seal/seal` `#c0392b`, `ember/ember` `#cc4125` |
-| Annotation neutrals | `text/text-muted` `#a8a09a` (Greymoor bone), `text/text-subtle` `#6e6860` |
 
-- **S — sampled stamp:** at most two solid source values, black and white, plus coverage alpha. Use Wonderdraft `sample_color` for terrain stamp slots only. Black retains ink contrast; the light area takes the sampled ground colour. If terrain disappears against the dark base, paint an underlying terrain patch in the app with `text/text-subtle` and resample; do not bake a compensating plate into the stamp. Keep that paint confined to terrain areas, not the background wash.
-- **F — fixed sprite:** Wonderdraft `normal`; at most three exact opaque swatches per sprite from background and gold. Default to `background/bg-deeper`, `gold/gold` and `gold/gold-light`. The relevant Greymoor theme may use `text/text-muted` for annotation. Antialias with alpha, not stray RGB.
-- **M — ribbon mask:** white RGB with alpha coverage; tint through the Path or Territory tool. This is not symbol `sample_color`. Use `gold/gold-dark` for roads, drove roads and trails, `text/text-muted` for the schematic river, and `gold/gold` for territory strokes. Set territory fill opacity to zero on the proof so the border can be judged on its own.
-- **T — tile:** fully opaque, seamless sRGB albedo, at most two exact background swatches per tile. Use `background/bg-3` with `background/bg-4` grain for land and `background/bg-0` with `background/bg-1` ripples for water. Keep the secondary swatch under 15% of each tile. The theme tints in-app; neither tile draws the coast. Palette checks apply to exported opaque source pixels, not interpolated, tinted or antialiased map pixels.
+- **S — sampled stamp:** at most two solid source values, black and white, plus coverage alpha. Use Wonderdraft `sample_color` for terrain stamp slots only. Black is the ink; the light area takes the sampled ground colour, so the stamp reads as ink linework on whatever ground it sits on. If terrain disappears against a heavily brushed ground, paint an underlying terrain patch in the app with `map/map-paper` and resample; do not bake a compensating plate into the stamp. Keep that paint confined to terrain areas, not the background wash.
+- **F — fixed sprite:** Wonderdraft `normal`; at most three exact opaque swatches per sprite. On the field, ink `background/bg-1` carries the mass and `map/map-paper` the incised detail; gold is not used, because it cannot separate from sand. The frame and furniture are the exception, drawn in `gold/gold` and `gold/gold-light` against `background/bg-deeper`. A regional theme may re-pair an annotation neutral only where it measures 4.5:1 or better on that region's land. Antialias with alpha, not stray RGB.
+- **M — ribbon mask:** white RGB with alpha coverage; tint through the Path or Territory tool. This is not symbol `sample_color`. Use `background/bg-1` for roads, drove roads, trails and territory strokes, and `map/map-slate-deep` for the schematic river so it reads as water rather than as a second ink. Set territory fill opacity to zero on the proof so the border can be judged on its own.
+- **T — tile:** fully opaque, seamless sRGB albedo, at most two exact palette swatches per tile. Use `map/map-sand` with `map/map-sand-shade` grain for land and `map/map-slate` with `map/map-slate-deep` ripples for water. Keep the secondary swatch under 15% of each tile. The theme tints in-app; neither tile draws the coast. Palette checks apply to exported opaque source pixels, not interpolated, tinted or antialiased map pixels.
 
 ## Technical table, packaging and formats
 
@@ -64,8 +67,8 @@ Source dimensions are W×H. Name patterns below are stems; install with `.png`. 
 
 ### 1. Ground and water — 2 Tier 1
 
-- `ground-land-512.png`: quiet stone or paper grain. Put it in `textures/ground`.
-- `ground-water-512.png`: short parallel ripples, not waves. Put it in `textures/water`.
+- `ground-land-512.png`: quiet sand grain; no stone, no motif larger than the tile's own tooth. Put it in `textures/ground`.
+- `ground-water-512.png`: short parallel ripples, not waves; pale slate that an ink coast line can sit on. Put it in `textures/water`.
 
 ### 2. Terrain — 16 Tier 1, 13 Tier 2
 
@@ -220,14 +223,14 @@ Use globally distinct stems for frame, ground and water to avoid picker collisio
 ## Kit, theme and rights
 
 - **Generic kit:** masks, silhouette SVGs, geometry, slot naming and placement rules. **Veldrath theme:** the `.wonderdraft_theme`, regional overrides, in-palette fixed PNG exports, furniture decoration and the seed crosswalk. Re-export from the same masks when switching themes; do not redraw.
-- Use the Varenmark pair as the theme default and leave optional emitted red off. These palette-only pairs are authoring choices, not claims about seeded placement.
+- Use the Varenmark pair as the theme default and leave optional emitted red off. These palette-only pairs are authoring choices, not claims about seeded placement. They separate neighbours, not regions: the sand field is the base, and hand-painted biome wash carries a region's character inside it.
 
 | Region | Land / water | Drawing reference |
 |---|---|---|
-| Varenmark | `background/bg-3` `#262736` / `background/bg-0` `#0c0d13` | Fields and drove roads |
-| Greymoor | `background/bg-4` `#2e2f42` / `background/bg-1` `#14151f` | Fog, fen and cairns; Greymoor bone on annotations |
-| Saltcliff | `background/bg-2` `#1c1d2b` / `background/bg-deeper` `#080910` | Tide and cliffs |
-| Cinderplain | `background/bg-2` `#1c1d2b` / `background/bg-0` `#0c0d13` | Ash and vents |
+| Varenmark | `map/map-sand` `#cbb27b` / `map/map-slate` `#6e8494` | Fields and drove roads |
+| Greymoor | `map/map-sand-shade` `#b49d68` / `map/map-slate` `#6e8494` | Fog, fen and cairns; damp ground sits one step darker |
+| Saltcliff | `map/map-sand` `#cbb27b` / `map/map-slate-deep` `#5f7486` | Tide and cliffs |
+| Cinderplain | `map/map-sand-shade` `#b49d68` / `map/map-slate-deep` `#5f7486` | Ash and vents |
 | Wound | No bespoke tint | No seeded zones |
 
 - Changing the theme cannot retroactively tint fixed PNGs or persisted placement samples. Regenerate fixed exports or manually resample placements as applicable. The generic source split does not create an additional installed pack.

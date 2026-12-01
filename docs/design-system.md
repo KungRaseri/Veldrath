@@ -293,6 +293,27 @@ several inflated accent values.
 | Warning `#D4964A` | Layer 0 `#0C0D13` | 7.6:1 | AAA |
 | Info `#5A9ED6` | Layer 0 `#0C0D13` | 6.7:1 | AA |
 
+### 3.15 Map field
+
+Cartography inverts the ladder. The sheet is light and the frame around it is dark, so a printed map reads
+as paper and a screen map reads as an atlas plate. These five tokens serve the Wonderdraft kit and any future
+map surface; no application component consumes them.
+
+| Token | Hex | Used for |
+|---|---|---|
+| `--vds-map-paper` | `#F0E4C8` | Sheet tone: label halo, cartouche title area, the light half of a two-tone glyph |
+| `--vds-map-sand` | `#CBB27B` | Default land fill — the base a biome wash is painted over |
+| `--vds-map-sand-shade` | `#B49D68` | Land grain, damp or ash-stained ground |
+| `--vds-map-slate` | `#6E8494` | Default water fill |
+| `--vds-map-slate-deep` | `#5F7486` | Water ripples, rivers, deep water |
+
+**Rules**
+- Ink is not a new token. Map linework, glyph mass and map text use `--vds-bg-1` (`#14151F`), which measures
+  8.8:1 on sand, 4.7:1 on slate and 14.4:1 on paper.
+- Gold does not go on the field. `--vds-gold` is 1.11:1 on sand and `--vds-gold-dark` 2.64:1 on paper, so
+  `--vds-gold` and `--vds-gold-light` belong to the frame and furniture, drawn against `--vds-bg-deeper`.
+- `--vds-bg-deeper` is the frame surround — the one place a map uses the dark ramp.
+
 ---
 
 ## 4. Typography
