@@ -11,26 +11,46 @@ defensible reason for where it goes.
 
 ## 1. What this is built from, and how much to trust it
 
-Four layers of source, deliberately kept separate, because they disagree with each other in one
-important way.
+Two of the four layers describe the world; the other two describe the map that is drawn of it. They are kept
+separate because the map is a rendering, and a rendering can lie about distance.
 
 | Layer | Source | What it is good for |
 |---|---|---|
 | **Canon prose** | `Veldrath.Server/Data/Seeders/WorldCanonText.cs` | The only authored description of each region and zone. Names, tone, sensory detail. |
 | **Seeded world rows** | `Veldrath.Server/Data/Seeders/ApplicationDataSeeder.cs` | Region `Type` (the biome classification), level bands, zone kinds (town / wilderness / dungeon), settlement flags. |
-| **Authored map graph** | `RealmEngine.Data/Seeders/MapGraphSeeder.cs` | Which zones connect to which, and *through which location* — the seam names. |
-| **Derived geometry** | `veldrath-map-analysis/page_data.json`, `world_spec.json` | Region bounds and zone placement as the client renders them. |
+| **Map graph** | `RealmEngine.Data/Seeders/MapGraphSeeder.cs`, derived from `ZoneLocationsSeeder.cs` and `ZoneLocationsConnectionSeeder.cs` | Which locations exist, which pairs a character can walk between, and which locations are the doors to another zone or to a region board. |
+| **Historical map geometry** (not in this repo) | `veldrath-map-analysis/page_data.json`, `world_spec.json` | The hand-authored board layout the graph had before the derivation, and the region bounds it drew. Retained below only as placement hints, and labelled where it appears. |
 
-**The caveat.** The map graph is a **UI layout, not geography**. Every region places its zones on the
-same four-point cross — a hub at the centre, satellites at roughly ±305 units, with region entries
-around ±170 — because that is what reads well in a node panel. Those coordinates are useful as a
-*compass quadrant* and useless as distance. Where this document gives distances or areas, they are
-**proposals for the map**, chosen to match the prose, and marked as such.
+**The graph is derived, not authored.** `MapGraphSeeder` no longer writes a node or an edge by hand. It reads
+the active `ZoneLocation` rows and the traversable `ZoneLocationConnection` rows and derives one node per
+active location (`zone:<zone>:location:<slug>`, hidden exactly when `Traits.IsHidden` is set), one `walk`
+edge per location-to-location row, one door per destination a row names (`ToZoneId` opens a door onto that
+zone's board, `ToRegionId` onto a region board), one marker per playable zone on its region's board, and one
+home door per zone from `Zone.RegionId`.
 
-**The second caveat.** The seeder repairs the graph at seed time, so the graph that ships is not
-byte-identical to the one authored in `MapGraphSeeder.cs`. This document describes the **authored**
-topology: zone connections and seam locations, which the repair passes do not invent or renumber —
-they only stabilise arrival nodes and add missing reverse portals.
+On the checked-in seed that is **68 active locations, 18 zone markers, 4 region nodes and 57 doors** — 147
+nodes and 198 edges in total. The 57 doors compose as **26 zone doors** (one per distinct destination zone a
+row names), **six region doors on zone boards and six portal nodes on the region boards they cross to** (each
+of the six cross-region rows puts a door on both ends of its border), and **19 home doors** (one per zone, from
+`Zone.RegionId` — the dev sandbox included). The connection table holds **134 traversable rows**: 99 walks, 26
+doors onto a zone and 9 onto a region (three of the nine name a zone's own region, whose door the column
+already derives). Those rows produce 134 edges; the region boards' marker chains add 36, the six cross-region
+rows put a further 12 border edges on the boards, and 16 zones get a home door with no row behind it. So a road
+no row declares does not exist on the map, and a road this document asks the mapmaker to draw is either a row
+or explicitly a proposal.
+
+**The caveat.** The board layout is a **UI layout, not geography**. A zone board places its locations on one
+ring around the zone node; a region board chains its zone markers in slug order, because a node may carry only
+four cardinal edges. Those coordinates are useful as an ordering and useless as distance. Where this document
+gives distances or areas, they are **proposals for the map**, chosen to match the prose, and marked as such.
+
+**The historical caveat.** The graph used to be authored row by row and repaired at seed time: an arrival node
+per zone, a four-point cross layout at roughly ±305 units with region entries at ±170, and repair passes that
+stabilised arrival nodes and added missing reverse portals. That is history, kept in this document only where
+it is labelled historical. The derived graph needs none of it — the zone's arrival location *is* the board's
+entry. Note also that the seeder is bootstrap-only: a content database that already holds maps keeps the graph
+it has until the data-only migration `20261129104011_RedriveMapGraphFromZoneLocations` re-derives it, so a
+stale install can disagree with the counts above in exactly the way that migration corrects.
 
 **The third caveat.** There is no biome system in the codebase. `Region.Type` is a five-value
 classification (`Countryside`, `Highland`, `Coastal`, `Volcanic`, and a `Forest` value that no region
@@ -43,8 +63,9 @@ terrain logic. Treat those parts as a design proposal with strong grounding, not
 ```
 World        veldrath
 Regions      4 (plus one dev-only sandbox zone parented to Varenmark)
-Zones        17 playable + 1 dev
+Zones        18 playable + 1 dev
 Locations    68 (55 playable + 13 in the dev sandbox)
+Travel rows  134 (99 walks + 35 doors: 26 onto a zone, 9 onto a region)
 Level range  0 – 30
 ```
 
@@ -59,6 +80,23 @@ Read the level bands as a shape, because they are one: **0–6 → 5–14 → 10
 overlapping the next by two to four levels. The overlaps are not sloppiness — they are the seams.
 Levels 5–6, 10–14 and 18–20 are all zones where two regions' content is expected to coexist, which is
 exactly where a border zone, a contested road, or a shared market belongs on the map.
+
+### Colour: terrain description, not export values
+
+Several sections below name a colour — "lowland green", "ash grey", "pale shallow", "orange fissures".
+Read every one of them as **terrain description**: they say what the ground is made of, how it sits against
+its neighbour, and in what order to paint, which is what a shape-first pass in Wonderdraft needs. None of
+them is an export instruction and none of them adds a colour to the palette.
+
+The production palette belongs to [`cartography-assets.md`](cartography-assets.md), which is the authority
+for every asset this map is built from, and its rules apply here unchanged: the palette is locked; dark land
+and water dominate and gold carries legibility; there is no green, teal or other off-palette colour; red is
+an optional emitted marker and off by default; and each region's land and water pair is fixed by that spec's
+theme table — Varenmark `background/bg-3` / `background/bg-0`, Greymoor `background/bg-4` / `background/bg-1`,
+Saltcliff `background/bg-2` / `background/bg-deeper`, Cinderplain `background/bg-2` / `background/bg-0`. So a
+recipe's "base fill" is that region's pair, and the words around it describe where the ground gets lighter,
+darker, more broken or more open inside it. Draw the kit's terrain stamps, travel symbols and path ribbons in
+that locked palette; do not recolour them to match a sentence here.
 
 ---
 
@@ -203,9 +241,10 @@ you two river systems and one rule for placing them:
   anywhere fast — it is a sump. Draw it as a basin with no clear outlet, threaded by standing water
   and half-submerged ruins. Where a river must exist, let it braid and vanish into the fen rather
   than cut a clean channel to the sea.
-- **The eastern shoulder has no rivers at all.** It is a fog-bound ridge; water sheets off it. This
-  is why the road to Saltcliff is the only crossing, and why it is remembered as "the Weathered
-  Waypost" rather than "the Waypost bridge."
+- **The eastern shoulder has no rivers at all.** It is a fog-bound ridge; water sheets off it. The one
+  road over it is the coast road out of the Pale Moor at the Ashveil Highlands (§8.1), which is why
+  the crossing is remembered as a high pass rather than as a bridge. The Weathered Waypost is a
+  different crossing, on the moor's western side: the Droveway's climb up out of Varenmark.
 
 ### 3.3 Coastline
 
@@ -285,10 +324,10 @@ engineered crossings for a hundred kilometres.
     ┌──────────────┐      ┌───────┴────────┐
     │  ASHLEN WOOD │──────│    CRESTFALL   │
     │ old-growth   │      │ market town ★  │
-    └──────┬───────┘      └───────┬────────┘
+    └──────┬───────┘      └───────▲────────┘
            │                      │
-    ┌──────┴───────┐              │ (direct: the Mire Crossing)
-    │  GREVENMIRE  │──────────────┘
+    ┌──────┴───────┐              │ (the Mire Crossing — the
+    │  GREVENMIRE  │──────────────┘  bog's own road into Crestfall)
     │  deep bog    │
     └──────┬───────┘
            │
@@ -307,12 +346,17 @@ engineered crossings for a hundred kilometres.
 | **The Halrow** | Dungeon | 4 | The dead end of the Droveway: a buried estate, cellars occupied. |
 | **Drowning Pits** | Dungeon | 4 | Beneath Grevenmire: half-flooded chambers that were "not built for humans". |
 
-**Topology.** Crestfall is a genuine hub (four connections), and — unusually — it connects *directly*
-to Grevenmire as well as via Ashlen Wood. The map should show that as two distinct approaches to the
-bog: the long way through the wood (the Old Clearing) and the direct fen road (the Mire Crossing).
-The two dungeons are both terminal: the Halrow at the end of the road, the Drowning Pits at the bottom
-of the bog. Neither has an onward connection. That is deliberate — a dungeon on this map ends in the
-ground, and you climb back out the way you came.
+**Topology.** Crestfall's square is the busiest node in the region — three walks and the road out to the
+Varenmark board — but the town has only two seeded roads to another zone: east to Ashlen Wood from the
+Aurelian Market, and north to The Droveway from the Low Quarter. Each of those is matched by a row coming
+back, so both are two-way. Grevenmire is where the shape gets interesting: both of its roads out start at the
+Mire Crossing, the one dry ground in the bog, and they run to Crestfall and to Ashlen Wood. Only the first has
+no reverse row, so the direct fen road runs *from* the bog *to* the town, while the way into the bog is the
+two-way road through the wood. Draw those as two approaches that are not the same road: the long way through
+the wood, and a short fen road a character discovers only once they are already in the mire. The two dungeons
+are terminal — the Halrow at the end of the road, the Drowning Pits below the bog's estate. Neither has a row
+leaving it for another zone; the only way out of either is the home door every zone derives from its region.
+That is deliberate: a dungeon on this map ends in the ground, and you climb back out the way you came.
 
 ### 4.4 Interior seams — literal crossing points
 
@@ -320,19 +364,26 @@ ground, and you climb back out the way you came.
 |---|---|---|
 | Crestfall | The Aurelian Market | Ashlen Wood |
 | Crestfall | The Low Quarter | The Droveway |
-| Crestfall | The Mire Crossing | Grevenmire |
-| The Droveway | The Strangled Oak | Ashlen Wood |
-| The Droveway | The Sunken Fields | Ashlen Wood *(second crossing)* |
+| The Droveway | The Weathered Waypost | Crestfall |
+| The Droveway | The Sunken Fields | Ashlen Wood |
 | The Droveway | The Drove Road | The Halrow |
+| Ashlen Wood | The Wood Road | Crestfall |
+| Ashlen Wood | The Strangled Oak | The Droveway |
 | Ashlen Wood | The Old Clearing | Grevenmire |
-| Grevenmire | The Sunken Estate | Drowning Pits |
+| Grevenmire | The Mire Crossing | Crestfall |
+| Grevenmire | The Mire Crossing | Ashlen Wood |
+| Grevenmire | The Sunken Estate | The Drowning Pits |
 
-Note that **the Droveway and Ashlen Wood cross twice** — the Strangled Oak and the Sunken Fields.
-Draw those as a pinch: the road and the wood meet, separate, and meet again, with the wood's edge
-running along the road for a few kilometres. That narrow strip of contested ground is where the
-"wilder land" begins to win.
+Rows are directed, one per seeded row, so a pair appears twice only when a row exists each way. Note that
+**the Droveway and Ashlen Wood are joined by two named crossings**, one in each direction — the Sunken Fields
+leaves the Droveway for the wood, and the Strangled Oak leaves the wood for the Droveway. Draw those as a
+pinch: the road and the wood meet, separate, and meet again, with the wood's edge running along the road for a
+few kilometres. That narrow strip of contested ground is where the "wilder land" begins to win.
 
 ### 4.5 Heightmap painting recipe
+
+*All four regional recipes (here and in §5.5, §6.5 and §7.5) use colour as terrain description — see §1 for
+the rule, and [`cartography-assets.md`](cartography-assets.md) for the locked palette they are rendered in.*
 
 - Base fill: lowland green at ~20 m, with a subtle warm tint — this is worked land, not wilderness.
 - Add a **radial fall toward the south**: contour lines converge on Grevenmire. Don't draw a river to
@@ -397,7 +448,7 @@ Broad, rounded, **high** — the roof of the world. Specifics:
 ### 5.3 Zones
 
 ```
-        (from Varenmark — Ironhollow Keep / the Weathered Waypost)
+        (from Varenmark — the Weathered Waypost; back by Ironhollow Keep)
                                   │
                           ┌───────┴────────┐
                           │    ALDENMERE   │──────► THE BARROW DEEPS
@@ -405,9 +456,9 @@ Broad, rounded, **high** — the roof of the world. Specifics:
                           └───────┬────────┘            → Cinderplain)
                                   │
                           ┌───────┴────────┐
-                          │   THE PALE     │──────► (Ashveil Highlands
-                          │      MOOR      │         → Saltcliff AND Greymoor)
-                          └───────┬────────┘
+                          │   THE PALE     │──────► (Ashveil Highlands →
+                          │      MOOR      │         the Saltcliff board;
+                          └───────┬────────┘         the row home → Greymoor)
                                   │
                           ┌───────┴────────┐
                           │   SODDENFEN    │
@@ -420,14 +471,18 @@ Broad, rounded, **high** — the roof of the world. Specifics:
 | **Aldenmere** | Town | 5 | The waytown. Grey stone on old foundations, a lake at its back, mead and mercenaries and secrets. The region's entry point and its junction. |
 | **The Pale Moor** | Wilderness | 7 | The high open moor: fog, waymarks that move overnight, no trees, no shelter. |
 | **Soddenfen** | Wilderness | 9 | The fen in the south-east: waterlogged, plague insects, half-submerged ruins. The moor's sump. |
-| **The Barrow Deeps** | Dungeon | 11 | The underground burial network beneath the moorland. Terminal on the authored graph — but it holds a *region exit* (see §8). |
+| **The Barrow Deeps** | Dungeon | 11 | The underground burial network beneath the moorland. No row leaves it for another zone, but it holds a *region row* to the Cinderplain board (see §8). |
 
-**Topology note.** Aldenmere is a two-way junction: lake town at the western foot, with one road up
-onto the Pale Moor and one straight into the Barrow Deeps from the marketplace. The Pale Moor is the
-long through-route: it is the only zone in the world that is **entry and exit for two different
-regions** — it carries the Ashveil Highlands crossing to Saltcliff, and it also carries the way back
-down to Greymoor. Visually, the Pale Moor is where the continent's mass meets the sea's edge, even
-though the cliffs technically belong to Saltcliff.
+**Topology note.** Aldenmere is the region's junction: lake town at the western foot, with one road up
+onto the Pale Moor and one straight into the Barrow Deeps, both leaving from the marketplace. The Pale Moor is
+the long through-route, and it is the only zone that carries two region rows: the coast road leaves the
+Ashveil Highlands for the **Saltcliff region board**, and the row home from the same highlands goes to the
+**Greymoor board**. Neither door walks into a zone — a region door opens the target's board, and the zone you
+want is a marker reached by walking that board's chain (only the first marker is one hop from the entry). So
+the Ashveil Highlands lands you on Saltcliff's board beside its chain of zone markers, not inside the
+Saltcliff Heights; walking the chain to the Heights marker is what puts you on the Heights' board, at the
+Clifftop Ruins. Visually, the Pale Moor is where the continent's mass meets the sea's edge, even though the
+cliffs technically belong to Saltcliff.
 
 ### 5.4 Interior seams
 
@@ -511,7 +566,7 @@ A **fractured cliff plateau**, and the fracture matters more than the plateau.
 ### 6.3 Zones
 
 ```
-        (from Greymoor — the Ashveil Highlands)
+        (from Greymoor — the Ashveil Highlands opens the Saltcliff board)
                                   │
                           ┌───────┴────────┐
                           │ SALTCLIFF      │
@@ -535,31 +590,34 @@ A **fractured cliff plateau**, and the fracture matters more than the plateau.
 | **The Tidewrack Flats** | Wilderness | 12 | The intertidal plain south of the harbour. Wreck timber, kelp-draped bones, wading predators. |
 | **The Sunken Name** | Dungeon | 16 | The drowned city, reached from the harbour. Flooded ruin, no surviving record of its name. |
 
-**Topology note — and a canon tension worth knowing.** The Heights zone (min level 14) is the entry
-point from Greymoor, yet Tolvaren (min level 10) is the lower-level town. On the ground this is
-perfectly natural: you come down off the moor onto the high clifftops, walk the rim to the gorge, and
-descend into the port. **The map should make the descent to Tolvaren a physical one** — that is the
-whole point of the region. Draw the Heights as the approach and let the gorge be visibly *below* it.
+**Topology note — and a canon tension worth knowing.** The Heights zone (min level 14) is the first marker a
+character reaches after the Ashveil Highlands opens the Saltcliff board, yet Tolvaren (min level 10) is the
+lower-level town. On the ground this is perfectly natural: you come down off the moor onto the high clifftops,
+walk the rim to the gorge, and descend into the port. **The map should make the descent to Tolvaren a physical
+one** — that is the whole point of the region. Draw the Heights as the approach and let the gorge be visibly
+*below* it.
 
-Second note: the Sunken Name is a **dungeon with a region exit to Greymoor** on the authored graph.
-That is a strange, suggestive fact. A flooded city under the sea that leads back to a moor 200 m above
-it implies a drowned connection — a tunnel, a cave system, or a water-filled passage through the rock
-that was open when the city was dry. Leave a visible opening on the cliff face below the harbour for
-it. It is one of the best unexplained details in the whole dataset.
+Second note: the Sunken Name is a **dungeon whose only region row goes to the Greymoor board** — it is the
+Saltcliff side of that pair, seeded from The Drowned Threshold, and no zone road leaves it. That is a strange,
+suggestive fact. A flooded city under the sea that leads back to a moor 200 m above it implies a drowned
+connection — a tunnel, a cave system, or a water-filled passage through the rock that was open when the city
+was dry. Leave a visible opening on the cliff face below the harbour for it. It is one of the best unexplained
+details in the whole dataset.
 
 ### 6.4 Interior seams
 
 | From | Through | To |
 |---|---|---|
-| Tolvaren | The Bone Strand | The Tidewrack Flats |
-| Tolvaren | Tolvaren Harbour | The Sunken Name |
 | Tolvaren | Cliff Road Market | The Saltcliff Heights |
+| Tolvaren | Tolvaren Harbour | The Sunken Name |
+| Tolvaren | Tolvaren Harbour | The Tidewrack Flats |
+| The Tidewrack Flats | The Bone Strand | Tolvaren |
 | The Saltcliff Heights | The Clifftop Ruins | Tolvaren |
 
-Two of the three exits from Tolvaren are **by water or along the shore** — the Bone Strand runs down
-the slipped ground to the flats, and the harbour gate opens directly onto the drowned city. Only the
-Cliff Road Market takes you up onto the heights. That asymmetry is the region's street plan: a town
-facing the sea, with one road inland.
+Two of Tolvaren's three roads out leave the harbour: one opens onto the drowned city, the other runs along the
+shore to the flats. Only the Cliff Road Market climbs onto the heights — and the Bone Strand is the flats' own
+road back into the town, running up the slipped ground from the other end. That asymmetry is the region's
+street plan: a town facing the sea, with one road inland.
 
 ### 6.5 Heightmap painting recipe
 
@@ -632,7 +690,7 @@ volcanic region read as terrain instead of texture.
 ### 7.3 Zones
 
 ```
-        (from Greymoor — the Ancestor Vault, or the Scorched Battlefield)
+        (from Greymoor — the Ancestor Vault opens this board; the way home is the Scorched Battlefield)
                                   │
                           ┌───────┴────────┐
                           │   SKARHOLD ★   │
@@ -665,23 +723,31 @@ volcanic region read as terrain instead of texture.
 | **The Smoldering Reach** | Wilderness | 23 | The cracked lava field. Gas vents, heat-adapted predators at dusk. The maze. |
 | **The Maw** | Dungeon | 26 | The vent complex. Fire-bound ancient; final test. The end of the world. |
 
-**Topology note.** This region is the cleanest straight line in the game: Skarhold → Ashfields →
-Smoldering Reach → Maw, with one junction each. It is also the only region whose exit to a neighbour
-leaves from a **wilderness** zone (the Ashfields, via the Scorched Battlefield) rather than from a hub.
-Draw it as a road that starts in a city, crosses an emptiness, enters a maze, and ends in a hole. No
-loops, no second route, no way around. That is intentional and it should be visible on the map.
+**Topology note.** This region is the cleanest chain in the game: Skarhold → Ashfields → Smoldering Reach →
+The Maw, one hop at a time. Skarhold ↔ Ashfields and Smoldering Reach ↔ The Maw each carry a seeded row in
+both directions; **the middle hop, Ashfields → Smoldering Reach, is one-way** — no row comes back, so it is
+one of the six one-way zone rows §9 lists, and a character returns the way every zone does, by its own home
+door. Both of the Ashfields' zone roads — back to Skarhold and on to the Smoldering Reach — start at the
+**Scorched Battlefield**, and so does the region row to Greymoor, so the battlefield is a wilderness junction
+rather than a town gate. It is not unique in leaving a region from wilderness: Varenmark's road north leaves
+the Droveway's Weathered Waypost, and Greymoor's coast road leaves the Pale Moor. Draw it as a road that
+starts in a city, crosses an emptiness, enters a maze, and ends in a hole. No loops, no second route, no way
+around. That is intentional and it should be visible on the map.
 
 ### 7.4 Interior seams
 
 | From | Through | To |
 |---|---|---|
 | Skarhold | Caldera Market | The Ashfields |
-| The Ashfields | The Scorched Battlefield | *(region exit → Greymoor)* |
+| The Ashfields | The Scorched Battlefield | Skarhold |
+| The Ashfields | The Scorched Battlefield | The Smoldering Reach |
 | The Smoldering Reach | The Vent Fields | The Maw |
+| The Maw | The Maw Descent | The Smoldering Reach |
 
-The **Scorched Battlefield** is doing two jobs: it is a location in the Ashfields *and* the border
-crossing back up into Greymoor. Draw it as a place where an army died — the field is on the map, the
-route north goes through it.
+The **Scorched Battlefield** is doing three jobs at once: it is a location in the Ashfields, it is where both of
+the Ashfields' zone roads start, and it is the border crossing back up to Greymoor. Draw it as a place where an
+army died — the field is on the map, and every route out of the ash goes through it. Its region row is one of
+the six named seam sites in §8.
 
 ### 7.5 Heightmap painting recipe
 
@@ -701,27 +767,45 @@ route north goes through it.
 
 ## 8. The seams: where regions touch
 
-Six crossings exist on the authored graph. Four are surface roads; two are underground or submerged.
-The distribution is worth staring at, because it is not symmetric.
+Three region pairs exist in `RegionConnections`, and each one is crossed by **two named sites** — one
+`ZoneLocationConnection` row authoring the way out from each side of the border. Six sites, three pairs. The
+distinction matters on the map: the pairs are the geography (which regions touch), and the sites are the places
+a character can actually stand and leave from.
 
-| # | Crossing | Region A side | Region B side | Type | What the map must show |
+| Pair | Site (the row's location) | Leaves from | Goes to | Type this document proposes | What the map must show |
 |---|---|---|---|---|---|
-| 1 | **The Weathered Waypost** | The Droveway (Varenmark) | Greymoor | Surface road | The top of the climb: the last dry-stone wall, the last field gate, then open moor. A waypost, not a gate. |
-| 2 | **Ironhollow Keep** | Aldenmere (Greymoor) | Varenmark | Surface road | The reverse of #1, but a *keep* — a fortified site at the moor's western foot. Stone, garrison, toll. |
-| 3 | **The Ashveil Highlands** | The Pale Moor (Greymoor) | Saltcliff | Surface road | The escarpment edge: a high moorland pass that turns into a cliff-head descent. One crossing serving two directions. |
-| 4 | **The Scorched Battlefield** | The Ashfields (Cinderplain) | Greymoor | Surface route | The ash plain's northern boundary: moorland falling into burnt ground. Where the grass stops. |
-| 5 | **The Ancestor Vault** | The Barrow Deeps (Greymoor) | Cinderplain | **Underground** | A burial network that connects *through the earth* to the volcanic south. Deep, stone, old — and geothermally warm at the far end. |
-| 6 | **The Drowned Threshold** | The Sunken Name (Saltcliff) | Greymoor | **Submerged** | A flooded passage from a drowned city back up into a moor. Implies a cave system dry when the city was. |
+| Varenmark ↔ Greymoor | **The Weathered Waypost** | The Droveway | the Greymoor board | Surface road | The top of the climb: the last dry-stone wall, the last field gate, then open moor. A waypost, not a gate. |
+| Varenmark ↔ Greymoor | **Ironhollow Keep** | Aldenmere | the Varenmark board | Surface road | The other end of the same border: a *keep* at the moor's western foot. Stone, garrison, toll. |
+| Greymoor ↔ Saltcliff | **Ashveil Highlands** | The Pale Moor | the Saltcliff board | Surface road | The escarpment edge: a high moorland pass that turns into a cliff-head descent. |
+| Greymoor ↔ Saltcliff | **The Drowned Threshold** | The Sunken Name | the Greymoor board | Submerged | A flooded passage from a drowned city back up into a moor. Implies a cave system dry when the city was. |
+| Greymoor ↔ Cinderplain | **The Scorched Battlefield** | The Ashfields | the Greymoor board | Surface route | The ash plain's northern boundary: moorland falling into burnt ground. Where the grass stops. |
+| Greymoor ↔ Cinderplain | **The Ancestor Vault** | The Barrow Deeps | the Cinderplain board | Underground | A burial network that connects *through the earth* to the volcanic south. Deep, stone, old — and geothermally warm at the far end. |
 
-Read together, the six say something the prose doesn't state outright: **Greymoor is connected to the
-rest of the world twice at every edge** — once on the surface and once through something older, wetter,
-or deeper. That is the "wound-spine" idea in physical form, and if you only take one structural idea
-into Wonderdraft, take this one: *the moor is a shell with the world running through and under it.*
+**What the rows say, and what they don't.** A row records a location, the zone it belongs to, and a target
+region. It has no column for *how* the crossing is made, so "surface road", "underground" and "submerged" are
+this document's proposals about physical geography — carry them into the drawing as inferences, not as seeded
+fact. What is seeded is thinner and firmer: a character standing at that location can leave for that region's
+board. Six of the nine region rows point outside their own region; the other three are a zone's road home.
+
+**One pair has no second way through.** Greymoor is on one side of all three pairs, so each border gets a site
+from the Greymoor side and a site from the far side. Two pairs also get a subsurface proposal: the Ancestor
+Vault under the Cinderplain border, the Drowned Threshold under the Saltcliff coast. **The Varenmark border has
+none.** Both of its sites — the Weathered Waypost at the top of the Droveway and Ironhollow Keep at Aldenmere's
+edge — are surface roads, at two ends of one boundary. Do not draw a tunnel, a cave or a drowned passage under
+Varenmark on the strength of symmetry, because the symmetry is not there.
+
+Read together, the sites say something the prose doesn't state outright: **the moor is the hinge, and two of
+its three borders have something older running beneath them.** If you only take one structural idea into
+Wonderdraft, take this one: *the moor is a shell with the world running through and under it — except where it
+isn't.*
 
 ### 8.1 Blend recipes — the transitions themselves
 
-Biome blending is where a regional map either becomes a world or stays a patchwork. Each seam needs a
-**transition band**, not a line.
+Biome blending is where a regional map either becomes a world or stays a patchwork. Each seeded border needs a
+**transition band**, not a line. Of the six possible region pairs, three do not exist (`RegionConnections`
+carries three links — §2.1); two of those share a frontier on the map and need something stranger, a
+**deliberate barrier**, and the third, Varenmark–Cinderplain, never touches at all, so there is no frontier
+there to draw. **Three transition bands, two barriers.**
 
 **Varenmark → Greymoor (surface, west side).**
 Width ~10–15 km. Farmland does not stop; it **thins**. Hedgerows become broken walls. Dry-stone walls
@@ -754,45 +838,70 @@ passable line. Draw the shoulder as continuous high ground running north-east, a
 water cutting south from the sea. The only way between the two halves of the north is over the moor,
 and that is exactly what the graph says.
 
-**The underground seams (#5, #6).**
+**The subsurface proposals (Ancestor Vault, Drowned Threshold).**
 These don't need biome blending on the surface — they need **two visible entrances** and a suggestion
 of what runs between. For the Ancestor Vault: a collapsed mound on the moor and a vent in the ash,
 with the same stone type visible at both. For the Drowned Threshold: a sea-cave mouth below the
 harbour and a spring in the moor, with salt-tolerant growth at the inland end where the water comes
-up. Small details, big payoff — they tell the player the world has a basement.
+up. Small details, big payoff — they tell the player the world has a basement. They are proposals,
+though: the seeded rows only say that a character at the Vault can leave for the Cinderplain board and
+one at the Drowned Threshold for the Greymoor board. Nothing under Varenmark gets this treatment.
 
 ---
 
 ## 9. Zone adjacency, in one table
 
-Everything the authored graph knows about how zones connect. "Via" is the location the crossing
-passes through — the name you'd put on the map if you were labelling roads.
+Every traversable zone-to-zone row in `ZoneLocationsConnectionSeeder`, one line per row. "Via" is the
+location the road leaves from — the name you would put on the map if you were labelling roads — so, as in
+§4.4–§7.4, **read each line left to right**: a line exists only where a row exists.
 
 | Region | From | Via | To |
 |---|---|---|---|
+| Varenmark | Ashlen Wood | The Wood Road | Crestfall |
+| Varenmark | Ashlen Wood | The Strangled Oak | The Droveway |
+| Varenmark | Ashlen Wood | The Old Clearing | Grevenmire |
 | Varenmark | Crestfall | The Aurelian Market | Ashlen Wood |
 | Varenmark | Crestfall | The Low Quarter | The Droveway |
-| Varenmark | Crestfall | The Mire Crossing | Grevenmire |
-| Varenmark | The Droveway | The Strangled Oak | Ashlen Wood |
+| Varenmark | Grevenmire | The Mire Crossing | Crestfall |
+| Varenmark | Grevenmire | The Mire Crossing | Ashlen Wood |
+| Varenmark | Grevenmire | The Sunken Estate | The Drowning Pits |
+| Varenmark | The Droveway | The Weathered Waypost | Crestfall |
 | Varenmark | The Droveway | The Sunken Fields | Ashlen Wood |
 | Varenmark | The Droveway | The Drove Road | The Halrow |
-| Varenmark | Ashlen Wood | The Old Clearing | Grevenmire |
-| Varenmark | Grevenmire | The Sunken Estate | The Drowning Pits |
 | Greymoor | Aldenmere | Aldenmere Marketplace | The Barrow Deeps |
 | Greymoor | Aldenmere | Aldenmere Marketplace | The Pale Moor |
 | Greymoor | The Pale Moor | The Moorstone Cairns | Aldenmere |
 | Greymoor | The Pale Moor | The Moorstone Cairns | Soddenfen |
 | Greymoor | Soddenfen | Fenland Crossing | The Pale Moor |
-| Saltcliff | Tolvaren | Cliff Road Market | The Saltcliff Heights |
-| Saltcliff | Tolvaren | The Bone Strand | The Tidewrack Flats |
-| Saltcliff | Tolvaren | Tolvaren Harbour | The Sunken Name |
 | Saltcliff | The Saltcliff Heights | The Clifftop Ruins | Tolvaren |
+| Saltcliff | The Tidewrack Flats | The Bone Strand | Tolvaren |
+| Saltcliff | Tolvaren | Cliff Road Market | The Saltcliff Heights |
+| Saltcliff | Tolvaren | Tolvaren Harbour | The Sunken Name |
+| Saltcliff | Tolvaren | Tolvaren Harbour | The Tidewrack Flats |
+| Cinderplain | The Ashfields | The Scorched Battlefield | Skarhold |
+| Cinderplain | The Ashfields | The Scorched Battlefield | The Smoldering Reach |
+| Cinderplain | The Maw | The Maw Descent | The Smoldering Reach |
 | Cinderplain | Skarhold | Caldera Market | The Ashfields |
 | Cinderplain | The Smoldering Reach | The Vent Fields | The Maw |
 
-**Region-level crossings** (§8): Droveway↔Greymoor (Weathered Waypost), Aldenmere↔Varenmark
-(Ironhollow Keep), Pale Moor↔Saltcliff/Greymoor (Ashveil Highlands), Ashfields↔Greymoor (Scorched
-Battlefield), Barrow Deeps↔Cinderplain (Ancestor Vault), Sunken Name↔Greymoor (Drowned Threshold).
+That is all **26** zone rows. Twenty of them are one direction of a two-way pair. The six with no reverse are
+Grevenmire → Crestfall, Grevenmire → The Drowning Pits, Aldenmere → The Barrow Deeps, Tolvaren → The Sunken
+Name, The Ashfields → The Smoldering Reach and The Droveway → The Halrow. Four of those are the road *into* a
+dungeon, one is Cinderplain's second wilderness hop, and one is the mire's short road home — and none of the six
+promises a road back to the zone it came from. A character leaves by the zone's own home door instead, which
+every zone derives from `Zone.RegionId`. Draw them as one-way roads and let the map not promise a return the
+graph cannot offer.
+
+**Region rows.** Nine rows name a region instead of a zone, and only six of them cross a border — the six named
+seam sites of §8: `weathered-waypost` → the Greymoor board, `ironhollow-keep` → the Varenmark board,
+`ashveil-highlands` → the Saltcliff board, `scorched-battlefield` → the Greymoor board, `ancestor-vault` → the
+Cinderplain board and `drowned-threshold` → the Greymoor board. Each cross-region row puts a door on its own
+zone's board *and* a portal on its region's board, so the border is walkable from both sides of the map change.
+The remaining three rows name the zone's own region and are a road home: `crestfall-square` → Varenmark,
+`ashveil-highlands` → Greymoor and `cliff-road-market` → Saltcliff. Ashveil Highlands, in the Pale Moor, carries
+one row of each kind — the coast crossing to Saltcliff and the moor's own road back to Greymoor — so the nine
+rows sit on eight locations and seven of them are on the six seam sites. The graph derives that road home from
+`Zone.RegionId` regardless, so the sixteen zones without a row of their own get exactly that derived door.
 
 ### 9.1 What the shape looks like, abstracted
 
@@ -818,11 +927,16 @@ Three limbs, one hub. Every journey from the lowlands to the coast or the fire p
 which is the single most important thing to get right on a regional map: **the moor must be both
 central and hard to cross.**
 
+The degree counts pairs from `RegionConnections`, not named sites: every existing pair carries two sites
+(§8), so the six seam sites sit on three links and Greymoor's degree of three is what makes it the hinge.
+
 ---
 
 ## 10. Drawing it: an ordered build
 
-Working order for a Wonderdraft world map. Each step depends on the one before it.
+Working order for a Wonderdraft world map. Each step depends on the one before it. **Read the colour rule in
+§1 first**: every colour named below describes terrain, and the export palette and the asset set belong to
+[`cartography-assets.md`](cartography-assets.md), not to this document.
 
 **Step 1 — Landmass silhouette.** One crescent continent. Water north, north-west and east. The
 inland reach cutting south from the sea at the north-east. The eastern shoulder ridge running
@@ -845,8 +959,9 @@ the thin escarpment falls; and in Cinderplain, *heat* features in place of water
 farmland → old-growth wood → bog/mire → acid grassland → blanket bog and heather → coastal heath →
 intertidal flat → ash plain → basalt lava → sulphur crust.
 
-**Step 6 — Transition bands.** Paint the five blends from §8.1 as bands, not lines. This is the step
-that most maps skip and the one that makes a world read as a place.
+**Step 6 — Transition bands.** Paint the three transition bands from §8.1 as bands, not lines. The two
+no-crossing pairs §8.1 also covers are barriers, not blends — draw them as hard separations, never as
+gradients. This is the step that most maps skip and the one that makes a world read as a place.
 
 **Step 7 — Zone-scale landmarks.** Each zone gets one silhouette feature you can recognise at a glance:
 
@@ -871,15 +986,16 @@ that most maps skip and the one that makes a world read as a place.
 | Smoldering Reach | Parallel ridges with glowing cracks |
 | The Maw | Converging fissures descending into dark |
 
-**Step 8 — Seams.** Six crossings, each with its own marker type: 4 roads, 1 cave mouth pair, 1 sea
-cave. Label them; they are the map's joints.
+**Step 8 — Seams.** Three region pairs, six named sites (§8), each with its own marker type: four read as
+surface roads — two of them the two ends of Varenmark's single border — one as a cave mouth pair, one as a sea
+cave. Label them; they are the map's joints. The pair with no subsurface proposal gets no second entrance.
 
 **Step 9 — Weather and light.** Fog over the whole moor (a soft, light overlay, not a wall). Ash haze
 over the southern third. Storm light on the eastern sea. Clear warm light over Varenmark. This costs
 one overlay layer and does more for the map's read than any amount of coastline detail.
 
 **Step 10 — Labels,** in this hierarchy: continent → regions → zones → seam crossings → the dozen
-locations that matter at world scale (Crestfall Square, Aldenmere Marketplace, Tolvaren Harbour,
+locations that matter at world scale (The Crestfall Square, Aldenmere Marketplace, Tolvaren Harbour,
 Caldera Market, the Moorstone Cairns, the Weathered Waypost, Ironhollow Keep, the Ashveil Highlands,
 the Scorched Battlefield, the Ancestor Vault, the Drowned Threshold, the Vent Fields).
 
@@ -897,7 +1013,7 @@ opportunity rather than a problem.
 | **Islands** | None described except offshore skerries and the drowned city | Keep the world coastal rather than archipelagic. The Sunken Name is the only "island" and it is underwater. |
 | **Names for the sea, the reach, the moor massif** | Not in canon | Any name you invent here is additive, not contradictory. |
 | **Why Varenmark and Saltcliff don't connect** | Implied by absence only | §2.1's two barriers (shoulder ridge + inland reach) is the cleanest explanation. |
-| **What the Drowned Threshold physically is** | A dungeon-to-region exit with no prose | A sea cave system, dry before the city drowned. |
+| **What the Drowned Threshold physically is** | One region row and no prose: a character at the Drowned Threshold can leave for the Greymoor board | A sea cave system, dry before the city drowned. |
 | **Climate and seasons** | Only "storm winds," "fog that does not lift," "sulphur skies" | Temperate-maritime north, montane centre, arid-volcanic south. |
 | **The world beyond the continent** | Never mentioned | Nothing. Leave the map's edges as ocean. |
 | **Biome names** | No taxonomy exists in code | Names in this document (§4.1–§7.1) are proposals. |
@@ -913,14 +1029,19 @@ worked farmland, old-growth wood and a bog that everything drains into; the cent
 fog-filled moor 200–350 m high, roofed with peat and pocked with barrows and sinkholes, falling away
 north-east in one sharp escarpment into a fractured cliff coast of harbour gorge, tide-scoured flats
 and a drowned city; and the south is a volcanic upland that rises out of the moor's far edge into ash
-plains, cracked basalt, and a vent complex that is the end of the world. Six crossings join the
-regions, four on the surface and two beneath it, and every one of them has Greymoor on one side,
-because Greymoor is the hinge. The map's job is to make the moor central and hard to cross, the coast vertical, and the ash
-flat, and then to blend each into the next over ten kilometres instead of drawing a line.
+plains, cracked basalt, and a vent complex that is the end of the world. Three region pairs join the
+regions, each through two named sites, and every pair has Greymoor on one side because Greymoor is the
+hinge; four of the six sites read as surface roads and two as ways under the ground or the sea, and only
+the Varenmark border has no second way through. The map's job is to make the moor central and hard to
+cross, the coast vertical, and the ash flat, and then to blend each into the next over ten kilometres
+instead of drawing a line.
 
 ---
 
 *Sources: `WorldCanonText.cs` (all region and zone prose, verbatim basis), `ApplicationDataSeeder.cs`
-(region types, level bands, zone kinds), `MapGraphSeeder.cs` + the derived `page_data.json` graph
-(zone adjacency and seam locations), `world_spec.json` (region and zone identity). Biome sets,
-heightmap figures, scales, and blend widths are this document's synthesis.*
+(region types, level bands, zone kinds, `RegionConnections`), and the derived map graph —
+`MapGraphSeeder.cs` reading `ZoneLocationsSeeder.cs` (68 locations, 18 playable zones plus the dev
+sandbox) and `ZoneLocationsConnectionSeeder.cs` (134 rows: 99 walks, 26 zone doors, 9 region rows). The
+historical `page_data.json` / `world_spec.json` geometry is cited only where it is labelled historical.
+Biome sets, heightmap figures, scales, blend widths and every surface/underground reading of a seam are
+this document's synthesis. Production colours and assets are `cartography-assets.md`'s.*
