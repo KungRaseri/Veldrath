@@ -380,7 +380,7 @@ The `DungeonInstance` model exists but nothing creates one.
 > list from the map graph with the current room marked, the rooms already cleared, the progress count and
 > an always-available exit — mounted in
 > [`GameScreen.svelte`](../web/client/src/lib/game/GameScreen.svelte:107), with the soft level warning
-> rendering in the game shell ([`GameOverlays.svelte`](../web/client/src/lib/game/GameOverlays.svelte:644)).
+> rendering in the game shell ([`GameOverlays.svelte`](../web/client/src/lib/game/GameOverlays.svelte:678-698)).
 > `EnterDungeon` itself still has no web caller, because a dungeon is entered by walking to it through the
 > map graph — the model [`dungeons.md`](dungeons.md) chose — which is why its hub-methods allow-list entry
 > survives. `DungeonEntered` is still unsubscribed for the same reason: the panel reads the zone and the
