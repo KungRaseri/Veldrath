@@ -231,7 +231,8 @@ public record MapGraphValidationRequest(MapGraphDto Map);
 /// </param>
 /// <param name="Issues">
 /// Graph validation issues attributed to the candidate map, plus diagnostics with no map ID.
-/// If the submitted graph ID does not match the route ID, the response instead contains a
+/// A blank route ID returns a single <c>request_invalid</c> issue with no map ID. If a nonblank route ID
+/// does not match the submitted graph ID ignoring case, the response returns a single
 /// <c>request_invalid</c> issue tagged with the route ID.
 /// </param>
 public record MapGraphValidationResponse(bool IsValid, IReadOnlyList<MapGraphIssueDto> Issues);
