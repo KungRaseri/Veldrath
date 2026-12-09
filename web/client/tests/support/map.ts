@@ -3,10 +3,13 @@ import { expect, type Page } from '@playwright/test';
 /**
  * Walks to a node on the current map through the UI: select it, then take the travel action.
  *
- * Shared because two specs now need it for the same reason: **a character does not arrive at a location, it arrives
- * at the zone's entry node**, and every zone map chains `entry → first location → second …`. A spec that expects to
- * meet somebody the moment it lands is wrong about the world, not about the client — `harvest.e2e.ts` learned that
- * for the Ashlen Wood and `dialogue.e2e.ts` for the square.
+ * Shared because two specs now need it for the same reason: **a character does not always land where the caller
+ * meant**. A zone board is derived from the `ZoneLocations` / `ZoneLocationsConnection` rows rather than a fixed
+ * `entry → first → second` chain, and a crossing into a zone lands on the location whose connection leads back
+ * toward the zone the traveller came from (`EdgeLanding`) — not necessarily the zone's entry node. So a traveller
+ * arrives one hop short of an intended location, or already on it, and a spec that expects to meet somebody the
+ * moment it crosses is wrong about the world, not about the client — `harvest.e2e.ts` learned that for the Ashlen
+ * Wood and `dialogue.e2e.ts` for the square.
  *
  * The panel only offers a travel action for a node that is adjacent, and none at all for the node the character is
  * already standing on — so "already there" is a no-op. A node that is visible but not adjacent answers `false` so the
