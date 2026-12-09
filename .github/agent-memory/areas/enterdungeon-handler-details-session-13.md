@@ -22,9 +22,10 @@ title: "EnterDungeon Handler Details (session-13)"
   `PlayerEntered` to the others in the zone group. `DungeonSlug` is the slug the client asked for;
   `DungeonId` is the zone the handler resolved.
 - The payloads are anonymous objects (there is no C# `DungeonEnteredPayload` record). Nothing in
-  `web/client/src/lib/game/` subscribes to `DungeonEntered`: `DungeonPanel` gets the zone and cleared locations
-  from the travel payload, so it does not need the event. `EnterDungeon` has no web caller because players enter
-  dungeons on foot through the map graph via `TravelToNode` and `EnterLocation`.
+  `web/client/src/lib/game/` subscribes to `DungeonEntered`. `DungeonPanel` reads the zone snapshot from
+  `ZoneEntered` and cleared locations from `NodeTraveled`, so it does not need the `DungeonEntered` payload.
+  `EnterDungeon` has no web caller because players enter dungeons on foot through the map graph via
+  `TravelToNode` and `EnterLocation`.
 - Handler tests build their own zone and entrance locations through the two repository abstractions
   (`Veldrath.Server.Tests/Features/EnterDungeonHubCommandHandlerTests.cs`); they do not depend on a seeded
   dungeon row.
