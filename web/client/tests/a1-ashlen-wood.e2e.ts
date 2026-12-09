@@ -39,7 +39,7 @@ import { makeAccount, register, stackEnabled, stackSkipReason } from './support/
  *
  *  - **The pools are the pack's.** Read from `ZoneLocations.ActorPool`, entry for entry with their weights. A browser
  *    cannot see a weight, and a pool that is not stored is not the pool the spec walked into.
- *  - **The town pools nothing.** All four Crestfall locations, because "safe" is a rule, not a mood.
+ *  - **The town pools nothing.** Every Crestfall location, because "safe" is a rule, not a mood.
  *  - **The roster came from the pool.** The persisted `EnemyInstances` rows at the location name their archetype, so
  *    the enemy that is engaged is provably one the imported pool allows — not a fallback and not the placed instance.
  *  - **The reward is the imported content's.** Experience is exact and gold is the archetype's range, both read back
