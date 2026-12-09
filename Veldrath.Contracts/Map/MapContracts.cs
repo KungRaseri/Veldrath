@@ -229,7 +229,11 @@ public record MapGraphValidationRequest(MapGraphDto Map);
 /// Whether the preview accepts the graph: none of the returned issues has <c>Error</c> severity.
 /// This does not guarantee that saving or publishing will succeed.
 /// </param>
-/// <param name="Issues">Issues attributed to the candidate map, plus diagnostics with no map ID.</param>
+/// <param name="Issues">
+/// Graph validation issues attributed to the candidate map, plus diagnostics with no map ID.
+/// If the submitted graph ID does not match the route ID, the response instead contains a
+/// <c>request_invalid</c> issue tagged with the route ID.
+/// </param>
 public record MapGraphValidationResponse(bool IsValid, IReadOnlyList<MapGraphIssueDto> Issues);
 
 /// <summary>Hub request to travel to a map node.</summary>
