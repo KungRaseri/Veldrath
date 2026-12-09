@@ -21,9 +21,10 @@ title: "EnterDungeon Handler Details (session-13)"
   `{ CharacterId, DungeonId, DungeonSlug, LocationSlug, RecommendedLevel, YourLevel, LevelWarning }`, and sends
   `PlayerEntered` to the others in the zone group. `DungeonSlug` is the slug the client asked for;
   `DungeonId` is the zone the handler resolved.
-- The payloads are anonymous objects — there is no C# `DungeonEnteredPayload` record, and nothing in
-  `web/client/src/lib/game/` subscribes to `DungeonEntered` yet. `web/client/src/lib/parity/hub-events.test.ts`
-  records it as deferred ("dungeon UI does not exist yet"), so a web consumer is the missing half, not the server.
+- The payloads are anonymous objects (there is no C# `DungeonEnteredPayload` record). Nothing in
+  `web/client/src/lib/game/` subscribes to `DungeonEntered`: `DungeonPanel` gets the zone and cleared locations
+  from the travel payload, so it does not need the event. `EnterDungeon` has no web caller because players enter
+  dungeons on foot through the map graph via `TravelToNode` and `EnterLocation`.
 - Handler tests build their own zone and entrance locations through the two repository abstractions
   (`Veldrath.Server.Tests/Features/EnterDungeonHubCommandHandlerTests.cs`); they do not depend on a seeded
   dungeon row.
