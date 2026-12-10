@@ -570,7 +570,10 @@ Eleventh pass — **the forest can now be foraged from, and the engine's harvest
   - **Region → zone travel was broken**: region `Zone` nodes had no `TargetMapId`, and
     `TravelToNodeHubCommand` only switches maps when a node names one. `MapGraphSeeder.LinkRegionZonesToZoneMaps`
     now sets it, guarded by a seeder test. Needs `--fresh` because the seeder skips an existing graph.
-  - **Zone maps chain `entry → first location → second …`**, so the second location is two hops from arrival.
+  - **A zone board is derived from its location and connection rows, not a fixed chain.** The entry node is a
+    location node — `MapGraphSeeder.PickArrival` prefers the tutorial start, `first-light-camp` — and locations
+    are joined directly by `Walk` edges that exist only where a `ZoneLocationsConnection` row declares the road.
+    A location one row away is therefore one hop from arrival, not two.
   - **Nodes never regenerate** (`NodeSpawnerService.RespawnNode` has no caller), and `session.zone` goes stale on
     a map travel that changes zone (banner shows the old zone with the new location). Both closed in the twelfth
     pass below.

@@ -308,7 +308,16 @@ seeder edit, not a Foundry replay, and not a reset.
    migration that names the exact ids and slots — do not write a blind `DELETE` into `Down`.
 
 **Rollout and proof.** Preflight on a restored copy (run the `Up` body inside a transaction and roll it back), then
-quiesce other writers and instances while the migration applies. The committed proof is
+quiesce other writers and instances while the migration applies.
+
+**Before starting a server binary that predates an applied content migration, restore the pre-migration database
+backup.** On an unknown migration ID, `RepairStaleMigrationsAsync` logs a warning and drops the entire PostgreSQL
+database in `Development`, including instance-authored maps, nodes and edges, before the server rebuilds it. Outside
+`Development`, it refuses to start without dropping the database (`Veldrath.Server/Program.cs:435-463`, `:642-679`).
+The documented Coolify deployment runs in `Production`, not `Development` (`docs/coolify-deployment.md:97`,
+`docker-compose.coolify.yml:53`).
+
+The committed proof is
 `scripts/verify-map-graph-upgrade.sh`: it seeds disposable PostgreSQL 17 with the real server from before the change,
 starts the new server on that same database with no reseed or reset, and compares the persisted seed-owned graph
 against the graph a fresh database gets — node ids and their topology, edge slots and their topology, and every map's

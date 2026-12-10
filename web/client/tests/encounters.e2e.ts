@@ -32,9 +32,10 @@ test.describe('combat and death', () => {
 	/**
 	 * Walks to a map node, one hop at a time.
 	 *
-	 * A zone's entry node is linked to its exits, and the exits are linked to the locations — so a location is
-	 * usually two hops from where a character arrives. Reaching the node is what makes the server spawn the
-	 * location's roster.
+	 * A zone board is derived from its `ZoneLocations` / `ZoneLocationsConnection` rows rather than a fixed
+	 * `entry → first → second` chain: two locations are joined by a `Walk` edge only where a row declares that
+	 * road, so a location is one hop further from wherever the character stands. Reaching the node is what makes
+	 * the server spawn the location's roster.
 	 */
 	async function walkTo(page: Page, nodeName: string) {
 		for (let hop = 0; hop < 6; hop++) {

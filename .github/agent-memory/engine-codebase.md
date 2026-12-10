@@ -691,6 +691,10 @@ for them, and the Avalonia `GameViewModel` it once mirrored is retired too.
   and entry flags — never text, layout, uuid or label of a row that is already equivalent. The gate proves the
   upgraded seed-owned graph digests identically to a fresh seed (node ids + topology, edge slots + topology, entry
   nodes) and that the pre-#270 seed reaches it through both migrations in order.
+- **Binary rollback: restore the pre-migration database backup before starting an older server that does not know
+  an applied `ContentDbContext` migration.** This is a startup check, independent of `Down`:
+  `RepairStaleMigrationsAsync` drops the entire PostgreSQL database in `Development` before migration and seeding;
+  in other environments it refuses to start without dropping it (`Veldrath.Server/Program.cs:435-463`, `:642-679`).
 
 ### Placed actor instances (A2, 2026-11-20)
 

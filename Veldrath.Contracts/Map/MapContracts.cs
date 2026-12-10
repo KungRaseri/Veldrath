@@ -224,11 +224,16 @@ public record MapTargetsDto(
 /// <param name="Map">The candidate graph. Its id must match the route.</param>
 public record MapGraphValidationRequest(MapGraphDto Map);
 
-/// <summary>Outcome of a validate-only pass over the whole world.</summary>
-/// <param name="IsValid">Whether a save would accept the graph: no issue has <c>Error</c> severity.</param>
+/// <summary>Validation preview of the candidate map graph against the world visible to the caller.</summary>
+/// <param name="IsValid">
+/// Whether the preview accepts the graph: none of the returned issues has <c>Error</c> severity.
+/// This does not guarantee that saving or publishing will succeed.
+/// </param>
 /// <param name="Issues">
-/// Every issue attributed to this map, plus any exit that points at a map that does not exist. A
-/// pre-existing defect in a sibling map is not listed, so an edit here is never blocked by someone else's.
+/// Graph validation issues attributed to the candidate map, plus diagnostics with no map ID.
+/// A blank route ID returns a single <c>request_invalid</c> issue with no map ID. If a nonblank route ID
+/// does not match the submitted graph ID ignoring case, the response returns a single
+/// <c>request_invalid</c> issue tagged with the route ID.
 /// </param>
 public record MapGraphValidationResponse(bool IsValid, IReadOnlyList<MapGraphIssueDto> Issues);
 

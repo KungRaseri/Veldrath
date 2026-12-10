@@ -178,11 +178,12 @@ public static class DevEndpoints
     /// Records the tutorial handoff's one-time marker on the character's attribute blob.
     /// </summary>
     /// <remarks>
-    /// The marker is the same key <see cref="PrepareTutorialHubCommandHandler.StartedAttributeKey"/> reads, written in
-    /// the same <c>Dictionary&lt;string,int&gt;</c> shape the handoff parses, so the two cannot drift into disagreeing
-    /// about what "already onboarded" means. A blob that is absent, empty or malformed is replaced rather than
-    /// rejected: the teleport is the operation being performed, and a broken attributes blob is not a reason to refuse
-    /// it.
+    /// The marker is the key <see cref="PrepareTutorialHubCommandHandler.StartedAttributeKey"/> reads, so the endpoint
+    /// and the handoff share what "already onboarded" means. They do not share the parsing code: this method copies
+    /// <c>PrepareTutorialHubCommandHandler.ParseAttrs</c> instead of calling it, so the two can drift and a change to
+    /// the blob shape has to be made in both places. A blob that is absent, empty or malformed is replaced rather
+    /// than rejected: the teleport is the operation being performed, and a broken attributes blob is not a reason to
+    /// refuse it.
     /// </remarks>
     /// <param name="blob">Raw attributes blob as the character row holds it.</param>
     /// <returns>The blob with the handoff marker set.</returns>
